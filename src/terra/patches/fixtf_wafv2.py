@@ -28,15 +28,22 @@ log = logging.getLogger('terra')
 # WAFV2 Resources with Custom Logic (1 functions)
 # ============================================================================
 
+def parse_web_acl_label(label):
+	"""Split the "w-<id>_<name>_<scope>" resource label into (id, name, scope).
+
+	The id (a UUID) and the scope (CLOUDFRONT/REGIONAL) never contain "_" but the
+	name may, so split the id off the left and the scope off the right.
+	"""
+	body = label[2:] if label.startswith("w-") else label
+	aclid, rest = body.split("_", 1)
+	aclnm, aclsc = rest.rsplit("_", 1)
+	return aclid, aclnm, aclsc
 def aws_wafv2_web_acl(t1,tt1,tt2,flag1,flag2):
 
 
 	skip=0
 	if "resource" in t1 and "{" in t1 and "aws_wafv2_web_acl" in t1:
-		wid=t1.split('"')[3]
-		aclid=wid.split("_")[0].split("w-")[1]
-		aclnm=wid.split("_")[1]
-		aclsc=wid.split("_")[2]
+		aclid,aclnm,aclsc=parse_web_acl_label(t1.split('"')[3])
 		context.waf2id=aclid
 		context.waf2nm=aclnm
 		context.waf2sc=aclsc
