@@ -91,6 +91,16 @@ uv run terra -h
 
 ## Usage Guide
 
+### Interactive mode
+Running `terra` with no arguments in a terminal opens a guided flow (built with [rich](https://github.com/Textualize/rich) and [questionary](https://github.com/tmbo/questionary)):
+1. Checks dependencies (Terraform, AWS CLI, jq, trivy).
+2. Validates the session with STS `GetCallerIdentity` (same as `aws sts get-caller-identity`), using `AWS_PROFILE` / `AWS_ACCESS_KEY_ID...` from your environment. If it fails you can pick another profile from `~/.aws/config`.
+3. Asks which regions to import. The importer handles one region per run, so several regions run one after another, each in `generated/tf-<account>-<region>/`.
+4. Asks for services (`vpc`, `ec2`, `s3`...) by category, by typing the codes, or everything.
+5. Optionally sets the advanced flags (`-m`, `-s`, `-f`, `-e`, `-dnet`...), shows the equivalent commands and runs them.
+
+Any invocation with arguments (`terra -t vpc -r eu-west-1`, `terra -h`...) or from a non-interactive shell goes straight to the importer, unchanged. Stack imports (`-t stack -i`), single resources (`-i`) and `--resume` are only available that way.
+
 ### Help options
 
 To see the command line help use:

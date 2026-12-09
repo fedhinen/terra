@@ -6,13 +6,20 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "boto3>=1.42.16",
+    "questionary>=2.1.1",
     "requests>=2.33.1",
+    "rich>=15.0.0",
     "tqdm>=4.66.0",
 ]
 
 [project.scripts]
-terra = "terra.main:main"
+terra = "terra.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

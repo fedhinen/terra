@@ -183,6 +183,34 @@ def resource_types(type):
 
 
 
+def service_catalog():
+    """Machine-readable list of the type codes accepted by `-t`.
+
+    Built from the source of resource_types() (the same lines `terra -l` reads),
+    so a new `elif type == "xxx"` entry shows up here automatically.
+    Returns a list of {"code", "aliases", "description", "types"} dicts.
+    """
+    import inspect
+    import re
+    catalog = []
+    for line in inspect.getsource(resource_types).splitlines():
+        cond = line.strip().split(":")[0]
+        if not cond.startswith(("if type", "elif type")):
+            continue
+        names = re.findall(r'type\s*==\s*"([^"]+)"', cond)
+        names = [n for n in names if not n.startswith("aws_") and n not in ("all", "test")]
+        if not names:
+            continue
+        description = line.split("#", 1)[1].strip() if "#" in line else ""
+        types = resource_types(names[0]) or []
+        catalog.append({
+            "code": names[0],
+            "aliases": names[1:],
+            "description": description,
+            "types": types,
+        })
+    return catalog
+
 ##########################################################################################################
 
 
