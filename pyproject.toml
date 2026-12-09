@@ -10,6 +10,9 @@ dependencies = [
     "tqdm>=4.66.0",
 ]
 
-[tool.uv]
-# Aplicación (src/main.py + subpaquetes), no un paquete instalable.
-package = false
+[project.scripts]
+terra = "terra.main:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"

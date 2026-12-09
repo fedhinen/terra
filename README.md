@@ -1,5 +1,5 @@
 
-<img src="https://github.com/aws-samples/aws2tf/blob/master/terra.png" width="300" alt="terra" class="center">
+<img src="https://github.com/aws-samples/aws2tf/blob/master/aws2tf.png" width="300" alt="terra" class="center">
 
 ----
 
@@ -28,7 +28,7 @@ The codebase has been significantly optimized:
 * **Base handler utilities** for common transformation patterns
 * **Maintained file organization** - 201 service-specific files preserved
 
-See `src/patches/README.md` for details on the handler system.
+See `src/terra/patches/README.md` for details on the handler system.
 
 ### Extended Resource Support
 
@@ -36,19 +36,17 @@ See `src/patches/README.md` for details on the handler system.
 * **177 new resources added** including latest AWS services
 * **Proper boto3 API mappings** for all resources
 
-See `src/.automation/` for tools and documentation.
+See `src/terra/.automation/` for tools and documentation.
 ## Project layout
 ```
-src/
-  main.py      entry point (run with: uv run python -m src.main)
+src/terra/
+  main.py      entry point (the `terra` command)
   core/        shared state and utilities (context, common, manifest, errors, file_ops, timer)
   aws/         credentials, resource lists, stacks, boto3 dispatch, module registry
   terraform/   terraform runner, import writer, command runner, fixtf, dependencies
   queries/     per-service boto3 query modules (aws_*.py)
   patches/     per-service Terraform post-processing handlers (fixtf_*.py)
-scripts/       standalone helper scripts (cred_test.py)
 ```
-
 ## Requirements & Prerequisites
 
 + MacOS or Linux 
@@ -72,29 +70,23 @@ scripts/       standalone helper scripts (cred_test.py)
 ## Quickstart guide to using the tool
 
 Running the tool in your local shell (bash) required these steps:
-1. Unzip or clone this git repo into an empty directory.
-    
-    For AWS provider version 6.0.0 and above use:
-
-    ```bash
-    git clone https://github.com/aws-samples/aws2tf.git
-    ```
-
-    *For the legacy version 5.x of the AWS provider use:*
-
-    ```bash
-    git clone -b v5 https://github.com/aws-samples/aws2tf.git
-    ```
-
-2. login to the AWS cli  (aws configure).
-3. Install the requirements:
-
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. Install terra from the private GitLab repository (requires SSH access to the repo):
 ```bash
-uv sync
+uv tool install git+ssh://git@<gitlab-host>/<group>/terra.git@v0.1.0
 ```
+   Replace `v0.1.0` with the release tag you want. To update later, reinstall with the new tag:
+   `uv tool install --force git+ssh://git@<gitlab-host>/<group>/terra.git@<new-tag>`
+3. Login to the AWS cli (`aws configure` or `aws login`).
+4. Run the tool: `terra -h` (see usage guide below). Run it from an empty working directory, output is written to `generated/`.
 
-4. run the tool with `uv run python -m src.main` (see usage guide below).
-
+### Development setup
+```bash
+git clone git@<gitlab-host>:<group>/terra.git
+cd terra
+uv sync
+uv run terra -h
+```
 -----
 
 ## Usage Guide
@@ -104,13 +96,13 @@ uv sync
 To see the command line help use:
 
 ```bash
-uv run python -m src.main -h
+terra -h
 ```
 
 or for more extensive help:
 
 ```bash
-uv run python -m src.main -l
+terra -l
 ```
 
 ### The First Run
@@ -118,32 +110,32 @@ uv run python -m src.main -l
 To generate the terraform files for all the VPC's in your account/region:
 
 ```bash
-uv run python -m src.main -t vpc
+terra -t vpc
 ```
 
 or for a specific VPC:
 
 ```bash
-uv run python -m src.main -t aws_vpc -i vpc-xxxxxxxxxx
+terra -t aws_vpc -i vpc-xxxxxxxxxx
 ```
 
 You can also instead of using predefined types use the direct Terraform resource names:
 
 ```bash
-uv run python -m src.main -t aws_sagemaker_domain
+terra -t aws_sagemaker_domain
 ```
 
 You can also combine type requests by using a comma delimited list:
 
 ```bash
-uv run python -m src.main -t vpc,efs,aws_sagemaker_domain
+terra -t vpc,efs,aws_sagemaker_domain
 ```
 
 By default terra generates a separate aws_xxxx.tf file for every resource it finds, if you would prefer to have them all merged into a single file (main.tf)
 use the -s option:
 
 ```bash
-uv run python -m src.main -t vpc -s
+terra -t vpc -s
 ```
 
 ### Adding (merging) resources:
@@ -153,27 +145,27 @@ Now you can add whatever resources you want by using the -m (merge) flag:
 To add all ECS resources:
 
 ```bash
-uv run python -m src.main -t ecs -m
+terra -t ecs -m
 ```
 
-You can see all the supported types (-t [type]) by using -l (long help) option: `uv run python -m src.main -l`
+You can see all the supported types (-t [type]) by using -l (long help) option: `terra -l`
 
 You can also import just a specific resource by passing it's AWS resource name, in this example all the existing resources and the newly merged resources will be put into a single (main.tf) file as the -s option is included:
 
 ```bash
-uv run python -m src.main -t eks -i my-cluster-name -m -s
+terra -t eks -i my-cluster-name -m -s
 ```
 
 or for a specific domain:
 
 ```bash
-uv run python -m src.main -t aws_sagemaker_domain -i d-xxxxxxxxx -m 
+terra -t aws_sagemaker_domain -i d-xxxxxxxxx -m 
 ```
 
 Add a specific S3 bucket:
 
 ```bash
-uv run python -m src.main -t aws_s3_bucket -i my_bucket_name -m
+terra -t aws_s3_bucket -i my_bucket_name -m
 ```
 
 
@@ -184,7 +176,7 @@ Often Organisations (and AWS blogs/workshops) deploy resources for use using a s
 terra can convert these to terraform for you using the stack type with the -i [stack name] option
 
 ```bash
-uv run python -m src.main -t stack -i <stack name>
+terra -t stack -i <stack name>
 ```
 
 Note: stack cannot be combined with other types in the same -t list.
@@ -195,7 +187,7 @@ Note: stack cannot be combined with other types in the same -t list.
 Finally you can scan everything in your account by simply running:
 
 ```bash
-uv run python -m src.main
+terra
 ```
 
 But this is **Not recommended** as this will take quite some time to complete!
@@ -203,7 +195,7 @@ But this is **Not recommended** as this will take quite some time to complete!
 You can also try the experimental fast mode which uses multi threading to speed things up:
 
 ```bash
-uv run python -m src.main -f
+terra -f
 ```
 
 ## Advanced Options
@@ -213,7 +205,7 @@ uv run python -m src.main -f
 You can override the default Terraform provider version used by using the -tv flag
 
 ```bash
-uv run python -m src.main -t vpc -tv 5.86.0
+terra -t vpc -tv 5.86.0
 ```
 
 You need to ensure the provider version you specify is valid, as (currently) the version is just passed straight through without any validation checks 
@@ -224,7 +216,7 @@ You need to ensure the provider version you specify is valid, as (currently) the
 You can import EC2 instances selectively by using the -ec2tag option
 
 ```bash
-uv run python -m src.main -t aws_instance -ec2tag "project:my value"
+terra -t aws_instance -ec2tag "project:my value"
 ```
 
 The above will only import instances that have a tag key/value pair of "project" and a value of "my value"
@@ -248,13 +240,13 @@ Please raise an issue if you'd like to see this expanded to other types.
 Exclude resource types (comma delimited list) from an import:
 
 ```bash
-uv run python -m src.main -t vpc -e aws_security_group
+terra -t vpc -e aws_security_group
 ```
 
 Skip any resource whose name contains a given string:
 
 ```bash
-uv run python -m src.main -t vpc -sn test
+terra -t vpc -sn test
 ```
 
 
@@ -296,7 +288,7 @@ pip install -r requirements-test.txt
 pytest
 
 # Run with coverage report
-pytest --cov=src --cov=terra --cov-report=html
+pytest --cov=src/terra --cov=terra --cov-report=html
 
 # Run specific test categories
 pytest tests/unit/              # Unit tests only

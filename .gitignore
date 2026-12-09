@@ -47,9 +47,13 @@ ISSUE-reverted-prs.md
 ISSUE-reverted-prs.md
 
 .hypothesis/
-src/.automation/terraform-provider-aws/
+src/terra/.automation/terraform-provider-aws/
 Dockerfile
 
 # Local backups
 backup_*/
 *.sav-*
+
+# Build artifacts
+dist/
+.venv/
