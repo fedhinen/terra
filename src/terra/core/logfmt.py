@@ -139,6 +139,10 @@ RULES = [
     (r"^No import\*\.tf files found - nothing to import, exiting \.*", "No hay archivos import*.tf: no hay nada que importar"),
     (r"^Confirm the resource type exists in your account: (\S+) & region: (\S+)", r"Confirma que el tipo existe en la cuenta \1 y la región \2"),
     (r"^Ctrl-C pressed\.", "Ctrl+C: se interrumpe la ejecución"),
+    # dependencies that are gone from AWS
+    (r"^(\S+) does not exist (\S+) (\d+)$", r"\1 ya no existe en AWS; se usará su id como texto (\2:\3)"),
+    (r"^Replaced references to (\d+) missing resource\(s\) with their literal id in (\d+) file\(s\): (.*)",
+     r"Referencias a \1 recurso(s) inexistente(s) reemplazadas por su id en \2 archivo(s): \3"),
     # environment and credentials
     (r"^Unable to locate credentials", "No se encontraron credenciales de AWS"),
     (r"^could not find valid login creds", "No hay credenciales válidas de AWS"),
@@ -176,6 +180,7 @@ class Renderer:
         self.color = color
         self.stage = None
         self.last_error = False
+        self.seen_warnings = set()
 
     def paint(self, text: str, *styles: str) -> str:
         if not self.color or not styles:
@@ -189,6 +194,12 @@ class Renderer:
         msg = PREFIX_RE.sub("", raw.strip("\n").strip())
         if not msg:
             return blank.strip("\n") or None
+
+        if record.levelno == logging.WARNING:
+            # The same warning repeats once per referencing resource; show it once.
+            if msg in self.seen_warnings:
+                return None
+            self.seen_warnings.add(msg)
 
         error = record.levelno >= logging.ERROR
         previous_error, self.last_error = self.last_error, error

@@ -25,7 +25,14 @@ def handle_error(e, frame, clfn, descfn, topkey, id):
       return
    elif exn=="ClientError":
       if "does not exist" in str(e):
-         log.warning(id+" does not exist " + fname + " " + str(exc_tb.tb_lineno) )
+         log.warning(str(id)+" does not exist " + fname + " " + str(exc_tb.tb_lineno) )
+         if frame.startswith("get_") and id is not None:
+            # A dependency that is gone from AWS: mark it processed so the dependency
+            # loop converges, and remember it so references can become literal ids.
+            pkey=frame.split("get_",1)[1]+"."+str(id)
+            context.rproc[pkey]=True
+            if pkey not in context.missing_deps:
+               context.missing_deps.append(pkey)
          return
       log.debug("Exception message :"+str(e))
       return

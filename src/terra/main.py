@@ -104,6 +104,7 @@ from terra.core import manifest
 # Note: timed_interrupt imported later after validation to avoid orphaned threads
 
 from terra.aws import stacks
+from terra.terraform import missing_refs
 from terra.patches import aws_dict
 from terra.aws.build_lists import build_lists, build_secondary_lists
 
@@ -1091,6 +1092,10 @@ def process_detected_dependencies():
                     log.debug("DD calling getresource with type="+i+" id="+str(id))
                     common.call_resource(i, id)
         
+        # Dependencies that no longer exist in AWS: point their referrers at the literal id
+        # before the plan runs, otherwise the config references undeclared resources.
+        if context.missing_deps:
+            missing_refs.unlink_missing(context.missing_deps)
         detdep = False
         lc = lc + 1
         

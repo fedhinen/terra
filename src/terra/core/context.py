@@ -47,6 +47,7 @@ class _State:
         # Accumulator lists (grow during a run, must be empty at start)
         self.processed = []
         self.dependancies = []
+        self.missing_deps = []  # "type.id" dependencies that do not exist in AWS
         self.types = []
         self.all_extypes = []
         self.badlist = []
@@ -204,7 +205,7 @@ _MANAGED_ATTRS = frozenset([
     # Processing state dicts
     'rproc', 'rdep', 'trdep',
     # Accumulator lists
-    'processed', 'dependancies', 'types', 'all_extypes', 'badlist',
+    'processed', 'dependancies', 'missing_deps', 'types', 'all_extypes', 'badlist',
     'policies', 'policyarns', 'roles',
     # Cached API responses
     'aws_subnet_resp', 'aws_route_table_resp', 'aws_kms_alias_resp',
