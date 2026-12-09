@@ -74,6 +74,7 @@ def say(*messages: str, name: str = "terra") -> None:
 @contextmanager
 def working(text: str, done: str | None = None):
     """Spinner while a block runs, then a ✔ line (skipped when `done` is None)."""
+    console.print()
     if not console.is_terminal:
         yield
         if done:
@@ -87,6 +88,7 @@ def working(text: str, done: str | None = None):
 
 def ask(question: questionary.Question):
     """Run a questionary prompt; Ctrl+C exits cleanly instead of returning None."""
+    console.print()  # breathing room between questions
     answer = question.ask()
     if answer is None:
         console.print(f"\n {label('cancelado')}  No se ejecutó nada.\n")

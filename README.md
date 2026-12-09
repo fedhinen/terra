@@ -101,6 +101,9 @@ Running `terra` with no arguments in a terminal opens a guided flow (built with 
 
 Any invocation with arguments (`terra -t vpc -r eu-west-1`, `terra -h`...) or from a non-interactive shell goes straight to the importer, unchanged. Stack imports (`-t stack -i`), single resources (`-i`) and `--resume` are only available that way.
 
+### Log output
+Console output and `terra.log` use one format (`src/terra/core/logfmt.py`): stages as `▶ [n/10]` headers, ✔ / ▲ / ✖ icons by level, and every `exit NNN` marker explained in a sentence (what happened and what to do). Known messages are rewritten in Spanish through the `RULES` and `EXIT_CODES` tables in that file; a message not listed there is shown unchanged, so supporting a new one is one line in `RULES`. `terra.log` adds a timestamp and level per line and never contains colour codes.
+
 ### Help options
 
 To see the command line help use:

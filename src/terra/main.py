@@ -54,7 +54,8 @@ class _TqdmLoggingHandler(logging.Handler):
     def emit(self, record):
         try:
             msg = self.format(record)
-            tqdm.write(msg)
+            if msg:  # the formatter returns "" for records it drops
+                tqdm.write(msg)
         except Exception:
             self.handleError(record)
 
@@ -63,8 +64,7 @@ def setup_logging(debug=False, log_file='terra.log'):
     """Setup logging configuration for terra with console and file output."""
     level = logging.DEBUG if debug else logging.INFO
 
-    # Create formatter - simple format that matches existing output style
-    formatter = logging.Formatter('%(message)s')
+    from terra.core.logfmt import ConsoleFormatter, FileFormatter, QuietFileHandler
 
     # Get logger and configure
     logger = logging.getLogger('terra')
@@ -73,7 +73,7 @@ def setup_logging(debug=False, log_file='terra.log'):
 
     # Console handler (tqdm-aware to avoid clobbering progress bars)
     console_handler = _TqdmLoggingHandler()
-    console_handler.setFormatter(formatter)
+    console_handler.setFormatter(ConsoleFormatter())
     logger.addHandler(console_handler)
     
     # File handler with secure permissions (Security Fix #7)
@@ -82,8 +82,8 @@ def setup_logging(debug=False, log_file='terra.log'):
     if os.path.exists(log_file):
         os.chmod(log_file, 0o600)
     
-    file_handler = logging.FileHandler(log_file, mode='w')
-    file_handler.setFormatter(formatter)
+    file_handler = QuietFileHandler(log_file, mode='w')
+    file_handler.setFormatter(FileFormatter())
     logger.addHandler(file_handler)
     
     # Set secure permissions on the log file after creation

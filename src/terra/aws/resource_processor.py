@@ -156,7 +156,7 @@ def getresource(type, id, clfn, descfn, topkey, key, filterid):
          pt=type+"."+id
          if pt in context.rproc:
             if context.rproc[pt] is True:
-               log.info("Found "+pt+" in processed skipping ...") 
+               log.debug("Found "+pt+" in processed skipping ...") 
                return True
       response=call_boto3(type,clfn,descfn,topkey,key,id)   
       if str(response) != "[]":
@@ -182,7 +182,7 @@ def getresource(type, id, clfn, descfn, topkey, key, filterid):
                      write_import(type,theid,None)
                   else:
                      if context.rproc[pt] is True:
-                        log.info("Found "+pt+" in processed skipping ...") 
+                        log.debug("Found "+pt+" in processed skipping ...") 
                         continue
                else:  
                   if context.debug: 
