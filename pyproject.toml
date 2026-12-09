@@ -1,5 +1,5 @@
 [project]
-name = "aws2tf"
+name = "terra"
 version = "0.1.0"
 description = "Generate Terraform code and state from existing AWS resources"
 readme = "README.md"
@@ -11,5 +11,5 @@ dependencies = [
 ]
 
 [tool.uv]
-# Aplicación con script suelto (aws2tf.py + code/), no un paquete instalable.
+# Aplicación (src/main.py + subpaquetes), no un paquete instalable.
 package = false
