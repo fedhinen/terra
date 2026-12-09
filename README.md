@@ -42,7 +42,7 @@ See `code/.automation/` for tools and documentation.
 
 + MacOS or Linux 
 + Python3 (v3.12.0+)
-+ boto3 1.42.16 or later (pip3 install -r requirements.txt).
++ uv (https://docs.astral.sh/uv/) - manages the Python version and dependencies (boto3 1.42.16 or later) from `pyproject.toml`.
 + AWS cli (v2) **version 2.31.4 or higher** needs to be installed and you need a login with at least "Read" privileges.
 + Terraform **version v1.12.0** or higher needs to be installed. (recommend you avoid early point releases eg. 1.9.0/1.9.1)
 + jq **version 1.6 or higher**
@@ -79,10 +79,10 @@ Running the tool in your local shell (bash) required these steps:
 3. Install the requirements:
 
 ```bash
-pip3 install -r requirements.txt
+uv sync
 ```
 
-4. run the tool - see usage guide below.
+4. run the tool with `uv run aws2tf.py` (see usage guide below).
 
 -----
 

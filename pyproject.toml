@@ -1,0 +1,15 @@
+[project]
+name = "aws2tf"
+version = "0.1.0"
+description = "Generate Terraform code and state from existing AWS resources"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.42.16",
+    "requests>=2.33.1",
+    "tqdm>=4.66.0",
+]
+
+[tool.uv]
+# Aplicación con script suelto (aws2tf.py + code/), no un paquete instalable.
+package = false
