@@ -1,20 +1,20 @@
 
-<img src="https://github.com/aws-samples/aws2tf/blob/master/aws2tf.png" width="300" alt="aws2tf" class="center">
+<img src="https://github.com/aws-samples/aws2tf/blob/master/terra.png" width="300" alt="terra" class="center">
 
 ----
 
 ## Description
 
-aws2tf.py will import into Terraform existing AWS infrastructure, and produce the corresponding Terraform HCL files. 
+terra will import into Terraform existing AWS infrastructure, and produce the corresponding Terraform HCL files. 
 
-`aws2tf.py` will also attempt to:
+`terra` will also attempt to:
 
 * De-reference hardcoded values into their Terraform addresses.
 * Find dependent resources and import them.
 * Where possible, remove region and account references and replace with Terraform data values.
 
 
-Finally aws2tf runs a `terraform plan` command and there should hopefully be no subsequent additions or deletions reported by the terraform plan command as all the appropriate terraform configuration files will have automatically been created.
+Finally terra runs a `terraform plan` command and there should hopefully be no subsequent additions or deletions reported by the terraform plan command as all the appropriate terraform configuration files will have automatically been created.
 
 ## Recent Improvements
 
@@ -28,7 +28,7 @@ The codebase has been significantly optimized:
 * **Base handler utilities** for common transformation patterns
 * **Maintained file organization** - 201 service-specific files preserved
 
-See `code/fixtf_aws_resources/README.md` for details on the handler system.
+See `src/patches/README.md` for details on the handler system.
 
 ### Extended Resource Support
 
@@ -36,7 +36,18 @@ See `code/fixtf_aws_resources/README.md` for details on the handler system.
 * **177 new resources added** including latest AWS services
 * **Proper boto3 API mappings** for all resources
 
-See `code/.automation/` for tools and documentation.
+See `src/.automation/` for tools and documentation.
+## Project layout
+```
+src/
+  main.py      entry point (run with: uv run python -m src.main)
+  core/        shared state and utilities (context, common, manifest, errors, file_ops, timer)
+  aws/         credentials, resource lists, stacks, boto3 dispatch, module registry
+  terraform/   terraform runner, import writer, command runner, fixtf, dependencies
+  queries/     per-service boto3 query modules (aws_*.py)
+  patches/     per-service Terraform post-processing handlers (fixtf_*.py)
+scripts/       standalone helper scripts (cred_test.py)
+```
 
 ## Requirements & Prerequisites
 
@@ -82,7 +93,7 @@ Running the tool in your local shell (bash) required these steps:
 uv sync
 ```
 
-4. run the tool with `uv run aws2tf.py` (see usage guide below).
+4. run the tool with `uv run python -m src.main` (see usage guide below).
 
 -----
 
@@ -93,13 +104,13 @@ uv sync
 To see the command line help use:
 
 ```bash
-./aws2tf.py -h
+uv run python -m src.main -h
 ```
 
 or for more extensive help:
 
 ```bash
-./aws2tf.py -l
+uv run python -m src.main -l
 ```
 
 ### The First Run
@@ -107,32 +118,32 @@ or for more extensive help:
 To generate the terraform files for all the VPC's in your account/region:
 
 ```bash
-./aws2tf.py -t vpc
+uv run python -m src.main -t vpc
 ```
 
 or for a specific VPC:
 
 ```bash
-./aws2tf.py -t aws_vpc -i vpc-xxxxxxxxxx
+uv run python -m src.main -t aws_vpc -i vpc-xxxxxxxxxx
 ```
 
 You can also instead of using predefined types use the direct Terraform resource names:
 
 ```bash
-./aws2tf.py -t aws_sagemaker_domain
+uv run python -m src.main -t aws_sagemaker_domain
 ```
 
 You can also combine type requests by using a comma delimited list:
 
 ```bash
-./aws2tf.py -t vpc,efs,aws_sagemaker_domain
+uv run python -m src.main -t vpc,efs,aws_sagemaker_domain
 ```
 
-By default aws2tf generates a separate aws_xxxx.tf file for every resource it finds, if you would prefer to have them all merged into a single file (main.tf)
+By default terra generates a separate aws_xxxx.tf file for every resource it finds, if you would prefer to have them all merged into a single file (main.tf)
 use the -s option:
 
 ```bash
-./aws2tf.py -t vpc -s
+uv run python -m src.main -t vpc -s
 ```
 
 ### Adding (merging) resources:
@@ -142,27 +153,27 @@ Now you can add whatever resources you want by using the -m (merge) flag:
 To add all ECS resources:
 
 ```bash
-./aws2tf.py -t ecs -m
+uv run python -m src.main -t ecs -m
 ```
 
-You can see all the supported types (-t [type]) by using -l (long help) option: `./aws2tf.py -l`
+You can see all the supported types (-t [type]) by using -l (long help) option: `uv run python -m src.main -l`
 
 You can also import just a specific resource by passing it's AWS resource name, in this example all the existing resources and the newly merged resources will be put into a single (main.tf) file as the -s option is included:
 
 ```bash
-./aws2tf.py -t eks -i my-cluster-name -m -s
+uv run python -m src.main -t eks -i my-cluster-name -m -s
 ```
 
 or for a specific domain:
 
 ```bash
-./aws2tf.py -t aws_sagemaker_domain -i d-xxxxxxxxx -m 
+uv run python -m src.main -t aws_sagemaker_domain -i d-xxxxxxxxx -m 
 ```
 
 Add a specific S3 bucket:
 
 ```bash
-./aws2tf.py -t aws_s3_bucket -i my_bucket_name -m
+uv run python -m src.main -t aws_s3_bucket -i my_bucket_name -m
 ```
 
 
@@ -170,10 +181,10 @@ Add a specific S3 bucket:
 
 Often Organisations (and AWS blogs/workshops) deploy resources for use using a stack.
 
-aws2tf can convert these to terraform for you using the stack type with the -i [stack name] option
+terra can convert these to terraform for you using the stack type with the -i [stack name] option
 
 ```bash
-./aws2tf.py -t stack -i <stack name>
+uv run python -m src.main -t stack -i <stack name>
 ```
 
 Note: stack cannot be combined with other types in the same -t list.
@@ -184,7 +195,7 @@ Note: stack cannot be combined with other types in the same -t list.
 Finally you can scan everything in your account by simply running:
 
 ```bash
-./aws2tf.py
+uv run python -m src.main
 ```
 
 But this is **Not recommended** as this will take quite some time to complete!
@@ -192,7 +203,7 @@ But this is **Not recommended** as this will take quite some time to complete!
 You can also try the experimental fast mode which uses multi threading to speed things up:
 
 ```bash
-./aws2tf.py -f
+uv run python -m src.main -f
 ```
 
 ## Advanced Options
@@ -202,7 +213,7 @@ You can also try the experimental fast mode which uses multi threading to speed 
 You can override the default Terraform provider version used by using the -tv flag
 
 ```bash
-./aws2tf.py -t vpc -tv 5.86.0
+uv run python -m src.main -t vpc -tv 5.86.0
 ```
 
 You need to ensure the provider version you specify is valid, as (currently) the version is just passed straight through without any validation checks 
@@ -213,7 +224,7 @@ You need to ensure the provider version you specify is valid, as (currently) the
 You can import EC2 instances selectively by using the -ec2tag option
 
 ```bash
-./aws2tf.py -t aws_instance -ec2tag "project:my value"
+uv run python -m src.main -t aws_instance -ec2tag "project:my value"
 ```
 
 The above will only import instances that have a tag key/value pair of "project" and a value of "my value"
@@ -222,7 +233,7 @@ The above will only import instances that have a tag key/value pair of "project"
 ### Using Terraform data resources
 
 
-These flags will cause aws2tf to use data sources (rather than resources) for certain types - useful for enterprises where for example networking components are provided by a different team, the available flags are:
+These flags will cause terra to use data sources (rather than resources) for certain types - useful for enterprises where for example networking components are provided by a different team, the available flags are:
 
 * -dnet:  uses Terraform data sources for aws_vpc, aws_subnet
 * -dsgs:  uses Terraform data sources for aws_security_group
@@ -237,13 +248,13 @@ Please raise an issue if you'd like to see this expanded to other types.
 Exclude resource types (comma delimited list) from an import:
 
 ```bash
-./aws2tf.py -t vpc -e aws_security_group
+uv run python -m src.main -t vpc -e aws_security_group
 ```
 
 Skip any resource whose name contains a given string:
 
 ```bash
-./aws2tf.py -t vpc -sn test
+uv run python -m src.main -t vpc -sn test
 ```
 
 
@@ -273,7 +284,7 @@ For stacks (-t stack option) look for these two files in the generated/tf* direc
 
 ## Testing
 
-aws2tf includes a comprehensive test suite with 267 tests covering all critical functionality.
+terra includes a comprehensive test suite with 267 tests covering all critical functionality.
 
 ### Running Tests
 
@@ -285,7 +296,7 @@ pip install -r requirements-test.txt
 pytest
 
 # Run with coverage report
-pytest --cov=code --cov=aws2tf --cov-report=html
+pytest --cov=src --cov=terra --cov-report=html
 
 # Run specific test categories
 pytest tests/unit/              # Unit tests only
@@ -304,11 +315,11 @@ See [tests/README.md](tests/README.md) for detailed testing documentation.
 
 ---
 
-## Running aws2tf as a container
+## Running terra as a container
 
 See the instructions [here](https://github.com/aws-samples/aws2tf/blob/master/README-docker.md)
 
-Note you do not need to clone this repo if you want to run aws2tf as a container
+Note you do not need to clone this repo if you want to run terra as a container
 
 ---
 
@@ -326,7 +337,7 @@ see [here](https://github.com/aws-samples/aws2tf/blob/master/Terraform-Resources
 
 ### Terraform State
 
-aws2tf maintains state in its own local directory:
+terra maintains state in its own local directory:
 
 generated/tf.<account-number>.<region>/
 
@@ -339,7 +350,7 @@ It is not possible at this time to use your own state location (eg. on s3)
 
 **October  2024**
 
-*The python version of this tool `aws2tf.py` has now superseded the old bash script version.*
+*The python version of this tool `terra` has now superseded the old bash script version.*
 *You can still find and use the old version in the bash-version branch`*
 
 ```bash
