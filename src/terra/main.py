@@ -104,7 +104,7 @@ from terra.core import manifest
 # Note: timed_interrupt imported later after validation to avoid orphaned threads
 
 from terra.aws import stacks
-from terra.terraform import missing_refs
+from terra.core import missing_refs
 from terra.patches import aws_dict
 from terra.aws.build_lists import build_lists, build_secondary_lists
 
@@ -1380,10 +1380,11 @@ def _resume_from_stage7(args, starttime):
     log.info("Resuming in workspace: %s", workspace)
     
     # Extract account and region from directory name (format: tf-<account>-<region>)
-    parts = os.path.basename(workspace).replace("tf-", "").rsplit("-", 2)
-    if len(parts) >= 3:
+    # The account id has no "-" but the region does (us-east-1), so split on the first one only.
+    parts = os.path.basename(workspace).replace("tf-", "", 1).split("-", 1)
+    if len(parts) == 2:
         context.acc = parts[0]
-        context.region = parts[1] + "-" + parts[2]
+        context.region = parts[1]
     
     context.path1 = workspace
     context.cwd = os.getcwd()

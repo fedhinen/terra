@@ -11,13 +11,46 @@ import logging
 import os
 import re
 
+from terra.core import context
+
 log = logging.getLogger('terra')
+
+# Kept inside the workspace so `--resume` and merge runs know what is gone from AWS.
+MISSING_FILE = "missing-deps.txt"
 
 # Same character substitution the fixtf handlers use to build resource labels.
 _LABEL_CHARS = "/.:|$,&#[]=!;"
 
 # Attributes that equal the AWS id and can safely become a literal.
 _LITERAL_ATTRS = ("id", "key_name")
+
+
+def remember(pkey: str) -> None:
+    """Record a "type.id" dependency that does not exist in AWS (in memory and in the workspace)."""
+    if pkey in context.missing_deps:
+        return
+    context.missing_deps.append(pkey)
+    try:
+        with open(MISSING_FILE, "a") as f:
+            f.write(pkey + "\n")
+    except OSError as exc:
+        log.debug("Could not write %s: %s", MISSING_FILE, exc)
+
+
+def load() -> None:
+    """Load the dependencies recorded by an earlier run in this workspace."""
+    try:
+        with open(MISSING_FILE) as f:
+            for line in f:
+                line = line.strip()
+                if line and line not in context.missing_deps:
+                    context.missing_deps.append(line)
+    except OSError:
+        pass
+
+
+def is_missing(rtype: str, name: str) -> bool:
+    return f"{rtype}.{name}" in context.missing_deps
 
 
 def tf_label(name: str) -> str:

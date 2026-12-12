@@ -33,9 +33,11 @@ def aws_cognito_user_group(t1,tt1,tt2,flag1,flag2):
 
 
 def aws_cognito_user_pool(t1,tt1,tt2,flag1,flag2):
-
-
 	skip=0
+	if "resource" in t1 and "{" in t1 and "aws_cognito_user_pool" in t1:
+		# The message attributes are skipped below, so the plan would try to reset the
+		# one that already exists in the pool to null. Leave it alone instead.
+		t1=t1+"\n lifecycle {\n   ignore_changes = [sms_authentication_message]\n}\n"
 	if tt1=="email_verification_message" or tt1=="email_verification_subject" or tt1=="sms_authentication_message" or tt1=="sms_verification_message": 
 		skip=1
 	if tt1=="username_attributes" and tt2=="[]":

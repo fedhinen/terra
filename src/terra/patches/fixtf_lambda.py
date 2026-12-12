@@ -13,6 +13,7 @@ from terra.core import common
 from terra.terraform import fixtf
 import logging
 import os
+import re
 from terra.core import context
 import boto3
 from botocore.exceptions import ClientError
@@ -24,6 +25,15 @@ log = logging.getLogger('terra')
 # ============================================================================
 # LAMBDA Resources with Custom Logic (4 functions)
 # ============================================================================
+
+def description_is_json(path):
+    """True when the generated config holds the description as jsonencode(...)."""
+    try:
+        with open(path) as f:
+            return any(re.match(r"\s*description\s*=\s*jsonencode\(", line) for line in f)
+    except OSError:
+        return False
+
 
 def aws_lambda_function(t1,tt1,tt2,flag1,flag2):
 
@@ -53,7 +63,12 @@ def aws_lambda_function(t1,tt1,tt2,flag1,flag2):
     elif tt1 == "filename":
              
         if os.path.isfile(flag2+".zip"):
-            t1=tt1 + " = \""+flag2+".zip\"\n lifecycle {\n   ignore_changes = [filename,publish,source_code_hash]\n}\n"
+            ignore="filename,publish,source_code_hash"
+            if description_is_json(flag2+".out"):
+                # generate-config-out rewrites a JSON description with sorted keys, which the
+                # plan then shows as a change although the content is identical
+                ignore+=",description"
+            t1=tt1 + " = \""+flag2+".zip\"\n lifecycle {\n   ignore_changes = ["+ignore+"]\n}\n"
         elif tt2 == "null": skip=1
     elif tt1 == "image_uri":
         
@@ -94,7 +109,19 @@ def aws_lambda_permission(t1,tt1,tt2,flag1,flag2):
     skip=0
     if tt1=="function_name" and tt2 != "null":
          t1 = tt1 + " = aws_lambda_function." + tt2 + ".function_name\n"
+    elif tt1=="statement_id_prefix":
+         # The provider reads back both statement_id and the prefix it was created with
+         # ("terraform-"), but the two arguments conflict. statement_id identifies the
+         # permission, so keep that one.
+         skip=1
     return skip,t1,flag1,flag2
+
+
+def aws_lambda_event_source_mapping(t1,tt1,tt2,flag1,flag2):
+    # Stream-only settings come back as 0 for other sources (SQS, MQ, Kafka), but 0 is
+    # not valid for them: "expected parallelization_factor to be in the range (1 - 10)".
+    return BaseResourceHandler.skip_if_zero(
+        t1,tt1,tt2,flag1,flag2,["maximum_record_age_in_seconds","parallelization_factor"])
 
 
 

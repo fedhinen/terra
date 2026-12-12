@@ -48,7 +48,7 @@ def aws_cloudwatch_event_target(t1,tt1,tt2,flag1,flag2):
 
 	skip=0
 	if tt1 == "arn":
-		t1=t1+"\nlifecycle {\n" + "   ignore_changes = [input_transformer]\n" +  "}\n"
+		t1=t1+"\nlifecycle {\n" + "   ignore_changes = [input_transformer, input]\n" +  "}\n"
 	return skip,t1,flag1,flag2
 
 

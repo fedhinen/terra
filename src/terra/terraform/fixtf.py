@@ -627,6 +627,9 @@ def fixtf(ttft,tf):
                 if tt2 != "null": context.repdbin=True
 
     elif ttft=="aws_lambda_event_source_mapping":
+        # decided per file: left over from a previous mapping it would strip the
+        # destination_config (e.g. an S3 on-failure destination) of every later one
+        context.levsmap=False
         for t1 in Lines:
             t1=t1.strip()
             skip=0
@@ -968,6 +971,11 @@ def globals_replace(t1,tt1,tt2):
             # Only dereference if the function is in the current region
             arn_region = tt2.split(":")[3]
             if arn_region and arn_region != context.region:
+                return sub_acct_region(t1, tt1, tt2)
+            # a lambda naming another lambda (an ARN in its environment variables) is
+            # configuration, not a dependency. Two functions that name each other would
+            # make a reference cycle that terraform refuses to validate, so keep it literal.
+            if context.current_tf.startswith("aws_lambda_function__"):
                 return sub_acct_region(t1, tt1, tt2)
             fname=tt2.split(":")[-1]
             # only build a reference if the function was collected; otherwise

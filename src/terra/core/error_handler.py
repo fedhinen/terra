@@ -3,6 +3,7 @@
 import sys
 import os
 from terra.core import context
+from terra.core import missing_refs
 import logging
 from terra.core.timed_interrupt import stop_timer
 
@@ -31,8 +32,7 @@ def handle_error(e, frame, clfn, descfn, topkey, id):
             # loop converges, and remember it so references can become literal ids.
             pkey=frame.split("get_",1)[1]+"."+str(id)
             context.rproc[pkey]=True
-            if pkey not in context.missing_deps:
-               context.missing_deps.append(pkey)
+            missing_refs.remember(pkey)
          return
       log.debug("Exception message :"+str(e))
       return

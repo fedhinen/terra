@@ -11,6 +11,7 @@ import threading
 import sys
 from terra.core import context
 from terra.core import manifest
+from terra.core import missing_refs
 import logging
 from datetime import datetime
 from tqdm import tqdm
@@ -382,6 +383,9 @@ def tfplan3():
    rf = "resources.out"
    com = "cp imported/provider.tf provider.tf"
    rout = rc(com)
+   # references to dependencies that no longer exist in AWS (also after --resume)
+   missing_refs.load()
+   missing_refs.unlink_missing(context.missing_deps)
 
    com = "terraform validate -no-color"
    rout = rc(com)
@@ -419,6 +423,7 @@ def tfplan3():
          if not context.merge:
             log.error("ERROR: "+str(awsf)+ "x aws_*.tf and " + str(impf) +"x import__*.tf file counts do not match")      
             fix_imports()
+            missing_refs.unlink_missing(context.missing_deps)
       else:
          log.info("INFO: "+str(awsf)+ "x aws_*.tf and " + str(impf) +"x import__*.tf file counts do not match")
          log.info("INFO: Continuing due to workaround "+context.workaround)

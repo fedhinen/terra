@@ -10,6 +10,7 @@ Reduction: 81% less code
 """
 
 from terra.core import common
+from terra.core import missing_refs
 from terra.terraform import fixtf
 import logging
 import base64
@@ -199,7 +200,10 @@ def aws_instance(t1, tt1, tt2, flag1, flag2):
 		
 		elif tt1 == "key_name":
 			if tt2 != "null":
-				if not context.dkey:
+				if missing_refs.is_missing("aws_key_pair", tt2):
+					# the key pair was deleted in AWS: keep its name as plain text
+					t1 = tt1 + ' = "' + tt2 + '"\n'
+				elif not context.dkey:
 					tfil = tt2.replace("/", "_").replace(".", "_").replace(":", "_").replace("|", "_").replace("$", "_").replace(",", "_").replace("&", "_").replace("#", "_").replace("[", "_").replace("]", "_").replace("=", "_").replace("!", "_").replace(";", "_")
 					t1 = tt1 + " = aws_key_pair." + tfil + ".id\n"
 					common.add_dependancy("aws_key_pair", tt2)
@@ -417,7 +421,9 @@ def aws_spot_fleet_request(t1, tt1, tt2, flag1, flag2):
 	elif tt1 == "allocation_strategy" and tt2 != "null":
 		t1 = t1 + "\n lifecycle {\n   ignore_changes = [target_group_arns,load_balancers,wait_for_fulfillment]\n}\n"
 	elif tt1 == "key_name" and tt2 != "null":
-		if context.dkey:
+		if missing_refs.is_missing("aws_key_pair", tt2):
+			t1 = tt1 + ' = "' + tt2 + '"\n'
+		elif context.dkey:
 			tfil = tt2.replace("/", "_").replace(".", "_").replace(":", "_").replace("|", "_").replace("$", "_").replace(",", "_").replace("&", "_").replace("#", "_").replace("[", "_").replace("]", "_").replace("=", "_").replace("!", "_").replace(";", "_")
 			t1 = tt1 + " = data.aws_key_pair." + tfil + ".key_name\n"
 			common.add_dependancy("aws_key_pair", tt2)
