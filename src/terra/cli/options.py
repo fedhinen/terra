@@ -14,6 +14,8 @@ TOGGLES = [
     ("datasgs", "-dsgs", "Data: security groups", "data sources en lugar de resources"),
     ("datakms", "-dkms", "Data: llaves KMS", "data sources en lugar de resources"),
     ("datakey", "-dkey", "Data: key pairs", "data sources en lugar de resources"),
+    ("log_streams", "--log-streams", "Log streams", "importa también los log streams de CloudWatch (efímeros)"),
+    ("terragrunt", "--terragrunt", "Salida Terragrunt", "divide el resultado en unidades por capa de servicio"),
     ("warn", "-w", "Mostrar warnings", ""),
     ("status", "--status", "Mensajes STATUS", "cada 20 segundos"),
     ("debug", "-d", "Debug", "desactiva el modo rápido"),

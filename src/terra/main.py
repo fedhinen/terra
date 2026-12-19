@@ -417,6 +417,8 @@ def parse_and_validate_arguments():
     argParser.add_argument("-tv", "--tv", help="Specify version of Terraform AWS provider default = "+context.tfver)
     argParser.add_argument("-d5", "--debug5", help="debug5 special debug flag", action='store_true')
     argParser.add_argument("-sn", "--skipname", help="skip any resource containing this string")
+    argParser.add_argument("--log-streams", dest="log_streams", help="also import CloudWatch log streams (ephemeral; skipped by default)", action='store_true')
+    argParser.add_argument("--terragrunt", help="also write the result as Terragrunt units by service layer (generated/tg-<account>-<region>)", action='store_true')
     argParser.add_argument("--resume", help="resume an interrupted run from its last checkpoint (use -r to pick the region's workspace)", action='store_true')
     argParser.add_argument("--resume-from", dest="resume_from", type=int, choices=range(RESUME_FIRST, RESUME_LAST + 1),
                            metavar="N", help="resume forcing stage N (2-7); 4 re-applies the fixes to the stored terraform config")
@@ -570,7 +572,14 @@ def setup_environment_and_context(args):
             context.all_extypes = context.all_extypes + resources.resource_types(i)
     else:
         context.all_extypes = []
-    
+
+    # Log streams are ephemeral (one per Lambda/ECS container) and bloat the state:
+    # skip them unless --log-streams is given or the type was asked for explicitly.
+    context.log_streams = bool(getattr(args, "log_streams", False)) or "aws_cloudwatch_log_stream" in type.split(",")
+    if not context.log_streams and "aws_cloudwatch_log_stream" not in context.all_extypes:
+        context.all_extypes.append("aws_cloudwatch_log_stream")
+    context.terragrunt = bool(getattr(args, "terragrunt", False))
+
     # Get and validate region
     region = get_and_validate_region(args, timed_interrupt)
     
@@ -1329,6 +1338,10 @@ def finalize_and_cleanup(args, starttime):
     # Final summary
     context.tracking_message = "terra, Completed"
     manifest.complete(success=True)
+
+    if context.terragrunt:
+        run_terragrunt_layout()
+
     now = datetime.datetime.now()
     log.info("terra started at  %s" % starttime)
     log.info("terra execution time h:mm:ss :"+ str(now - starttime))
@@ -1336,6 +1349,35 @@ def finalize_and_cleanup(args, starttime):
     
     from terra.core import timed_interrupt
     timed_interrupt.stop_timer()
+
+
+def run_terragrunt_layout():
+    """--terragrunt: lay the finished workspace (the current directory) out as Terragrunt units.
+
+    Runs after the import has completed, so a failure here never fails the import:
+    it is recorded in the manifest as post_terragrunt and can be retried with
+    terra --resume --terragrunt.
+    """
+    from terra.terraform import terragrunt
+    context.tracking_message = "Terragrunt layout"
+    log.info("\nWriting Terragrunt layout by service layer .....")
+    try:
+        summary = terragrunt.build_layout(".", context.acc, context.region, workers=context.cores)
+    except Exception as e:
+        log.error("ERROR: Terragrunt layout failed: %s", e)
+        manifest.record("post_terragrunt", {"status": "failed", "error": str(e)})
+        return False
+    checked = summary.get("check") or {}
+    ok = all(checked.values())
+    manifest.record("post_terragrunt", dict(summary, status="passed" if ok else "check_failed"))
+    if summary.get("path"):
+        log.info("Terragrunt units in: %s", summary["path"])
+        for unit, count in summary["units"].items():
+            log.info("  %-16s %d resources", unit, count)
+    if checked and not ok:
+        log.warning("WARNING: Terragrunt local check found differences in: %s - see README.md in the layout",
+                    ", ".join(u for u, passed in checked.items() if not passed))
+    return ok
 
 
 # Refactored main() - broken down into logical functions
@@ -1480,6 +1522,30 @@ def forget_progress_from(stage):
         checkpoint.clear("loop", "loop_phase")
 
 
+def prepare_refix():
+    """--resume-from 4: get the terraform-generated config ready to be fixed again.
+
+    The aws_*__*.out files can be in imported/ or still here (tfplan2's
+    `mv aws_*.out imported` runs without a shell, so its glob may not expand).
+    fixtf() skips any resource whose .tf already exists, so the .tf generated from
+    each .out is removed (here and in imported/) to make the current handlers
+    rewrite it. A .tf with no .out is kept: there is nothing to regenerate it from.
+    Returns the number of .out files ready to be fixed.
+    """
+    for path in glob.glob("imported/aws_*__*.out"):
+        try:
+            shutil.move(path, os.path.basename(path))
+        except (OSError, shutil.Error):
+            pass
+    outs = glob.glob("aws_*__*.out")
+    for out in outs:
+        tf = out.split(".")[0] + ".tf"   # the name fixtf() writes
+        for path in (tf, os.path.join("imported", tf)):
+            if os.path.isfile(path):
+                os.remove(path)
+    return len(outs)
+
+
 def _parse_workspace_name(path):
     """generated/tf-<account>-<region> -> (account, region). The account has no "-"."""
     parts = os.path.basename(path).replace("tf-", "", 1).split("-", 1)
@@ -1561,6 +1627,9 @@ def _resume(args, starttime):
     finished = manifest.get_status() == "completed" or last_stage >= 9
     log.info("Manifest found: last completed stage %d, resuming at stage %d", last_stage, start)
 
+    # Asked for now, not inherited from the saved run (restore_args below fills from it).
+    layout_only = bool(args.terragrunt) and args.resume_from is None and manifest.get_status() == "completed"
+
     saved_args = (existing_manifest.get("command") or {}).get("args")
     if not saved_args:
         # manifests written before every argument was stored
@@ -1584,6 +1653,13 @@ def _resume(args, starttime):
     os.chdir(workspace)
     manifest.load(workspace)
 
+    if layout_only:
+        # The import already finished: only (re)write the Terragrunt layout.
+        log.info("Run already completed: writing the Terragrunt layout only")
+        run_terragrunt_layout()
+        timed_interrupt.stop_timer()
+        return
+
     lists_loaded, state_loaded = checkpoint.load()
     if start < RESUME_LAST and not state_loaded:
         _resume_fail("No checkpoint (terra-state.pkl) in this workspace: it was created by an older terra. "
@@ -1603,14 +1679,8 @@ def _resume(args, starttime):
         checkpoint.save_lists()
 
     if args.resume_from == 4:
-        # Re-fix: put the terraform-generated config back so Stage 4 runs the fixes over it.
-        outs = glob.glob("imported/aws_*__*.out")
-        for path in outs:
-            try:
-                shutil.move(path, os.path.basename(path))
-            except (OSError, shutil.Error):
-                pass
-        log.info("Resume: re-applying fixes to %d generated resource files", len(outs))
+        outs = prepare_refix()
+        log.info("Resume: re-applying fixes to %d generated resource files", outs)
         if not checkpoint.get("stage4_plan_done"):
             checkpoint.mark("stage4_plan_done", bool(outs))
 

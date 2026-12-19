@@ -1421,7 +1421,9 @@ def generic_deref_arn(t1, tt1, tt2):
 
         if cc==0 and ":log-stream:" in tt2:
             logr=tt2.split(':')[3]
-            if logr==context.region:
+            # Log streams are opt-in (--log-streams): when excluded, keep the ARN literal
+            # instead of referencing a stream resource that is never generated.
+            if logr==context.region and not common.ref_skipped("aws_cloudwatch_log_stream", None):
                 logn=tt2.split(':log-stream:')[0].split(':')[-1]
                 common.add_dependancy("aws_cloudwatch_log_group", logn)
                 logn2=logn.replace("/", "_")

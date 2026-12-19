@@ -270,3 +270,11 @@ def _write():
             json.dump(_manifest, f, indent=2, default=str)
     except IOError as e:
         log.warning("Could not write manifest: %s", e)
+
+
+def record(key, value):
+    """Store an extra top-level entry (e.g. post-run steps such as post_terragrunt)."""
+    if _manifest is None:
+        return
+    _manifest[key] = value
+    _write()

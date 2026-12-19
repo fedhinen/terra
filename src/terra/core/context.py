@@ -154,6 +154,8 @@ last_plan_time = 0.0  # Time taken for last terraform plan (for post-import esti
 # Configuration set from CLI (not reset between runs)
 ssoinstance=None
 skipname=None
+log_streams=False   # --log-streams: import aws_cloudwatch_log_stream (ephemeral, off by default)
+terragrunt=False    # --terragrunt: also lay the result out as Terragrunt units
 ec2tag=None
 ec2tagv=None
 ec2tagk=None

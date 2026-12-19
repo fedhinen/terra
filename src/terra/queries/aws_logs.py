@@ -24,7 +24,7 @@ def get_aws_cloudwatch_log_group(type, id, clfn, descfn, topkey, key, filterid):
             for j in response:
                 logn=j[key]
                 common.write_import(type,logn,None) 
-                common.add_dependancy("aws_cloudwatch_log_stream", logn) 
+                if context.log_streams: common.add_dependancy("aws_cloudwatch_log_stream", logn)
 
         elif "arn:" in id:
             for page in paginator.paginate():
@@ -36,7 +36,7 @@ def get_aws_cloudwatch_log_group(type, id, clfn, descfn, topkey, key, filterid):
                 if j['arn'] == id:
                     logn=j[key]
                     common.write_import(type,logn,None) 
-                    common.add_dependancy("aws_cloudwatch_log_stream", logn) 
+                    if context.log_streams: common.add_dependancy("aws_cloudwatch_log_stream", logn)
 
         else: # assume it's a log name
             for page in paginator.paginate(logGroupNamePattern=id):
@@ -47,7 +47,7 @@ def get_aws_cloudwatch_log_group(type, id, clfn, descfn, topkey, key, filterid):
             for j in response:
                 logn=j[key]
                 common.write_import(type,logn,None) 
-                common.add_dependancy("aws_cloudwatch_log_stream", logn) 
+                if context.log_streams: common.add_dependancy("aws_cloudwatch_log_stream", logn)
 
     except Exception as e:
         common.handle_error(e,str(inspect.currentframe().f_code.co_name),clfn,descfn,topkey,id)
@@ -63,7 +63,10 @@ def get_aws_cloudwatch_log_stream(type, id, clfn, descfn, topkey, key, filterid)
     try:
         client = boto3.client(clfn)
         if id is not None:    
-            response = client.describe_log_streams(logGroupName=id)
+            streams = []
+            for page in client.get_paginator(descfn).paginate(logGroupName=id):
+                streams = streams + page[topkey]
+            response = {topkey: streams}
             if response[topkey] == []: 
                 if context.debug: log.debug("Empty response for "+type+ " id="+str(id)+" returning")
                 pkey=type+"."+id

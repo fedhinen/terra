@@ -273,6 +273,42 @@ terra -t vpc -sn test
 * -a / --accept:    accept expected plan changes
 * --resume:         continue an interrupted run from its last checkpoint
 * --resume-from N:  continue forcing stage N (2-7)
+* --log-streams:    also import CloudWatch log streams (skipped by default)
+* --terragrunt:     also write the result as Terragrunt units by service layer
+
+### CloudWatch log streams
+
+Log streams are not imported unless `--log-streams` is given or `-t aws_cloudwatch_log_stream` is asked for. They are ephemeral (Lambda and ECS create one per container), there can be thousands per log group, and they rarely belong in IaC. A reference to a stream ARN (e.g. in an IAM policy) stays as the literal ARN; its log group is still imported.
+
+### Terragrunt layout by service layer
+
+On large accounts a single state makes every later `terraform plan` refresh everything. With `--terragrunt`, after a successful import terra also writes `generated/tg-<account>-<region>/` with one Terragrunt unit per layer: `networking, security, storage, data, containers, compute, analytics, machinelearning, integrations, development` (empty ones are skipped). Each type goes to the unit of its AWS service (`src/terra/aws/units.py`).
+
+* A reference to a resource in another unit becomes a variable fed by a `dependency` block; the producing unit exports it in `outputs.tf`. Mock outputs carry the real imported values, so `plan` works before the producer is applied.
+* Terragrunt does not allow dependency cycles: unit edges are kept heaviest first, and the references of an edge that would close a cycle are written as their literal value from the state. `README.md` in the layout lists both kinds.
+* Each unit has its own `imports.tf`, so `terragrunt run --all apply` imports every unit into its own state. `root.hcl` uses a local backend; replace it with the commented S3 block for a shared one.
+* Before finishing, terra splits the flat state per unit and runs `terraform plan` on each one (in parallel): every unit must report no changes. Results go to the log and the layout's `README.md`; the flat workspace is left as it was.
+
+For a run that already completed, `terra --resume --terragrunt -r <region>` writes only the layout, without repeating the import.
+
+#### Using the layout
+
+Each unit is an independent Terraform project with its own state; Terragrunt adds the shared provider/backend (`root.hcl`), the `dependency` wiring between units and `run --all`, which applies units in dependency order (independent ones in parallel). The layout's `README.md` explains the structure and lists the apply order, the literal references and the local check for that account.
+
+```bash
+cd generated/tg-<account>-<region>
+terragrunt run --all plan     # first time: import blocks only, no changes expected
+terragrunt run --all apply    # imports every unit into its own state; nothing changes in AWS
+cd compute && terragrunt plan # day to day: work on one unit, only its resources are refreshed
+```
+
+Before the first apply:
+
+1. **Pick the state backend.** `root.hcl` uses a local backend (`.state/<unit>/terraform.tfstate`). For team use, uncomment the S3 `remote_state` block first, so states never need migrating.
+2. **Permissions.** The import apply only reads AWS and writes state: a read-only role is enough with the local backend; S3 needs write access to the bucket.
+3. **One source of truth.** The flat workspace (`generated/tf-…`) has its own state with everything; stop using it once the layout is adopted.
+
+Afterwards the `imports.tf` files are no-ops and can be deleted. When a producing unit's outputs change, apply the units that depend on it too (or `terragrunt run --all apply`). References written as literals (to break a cycle) do not follow changes to their resource: update them by hand if that resource is replaced.
 
 ### Resuming an interrupted run
 
