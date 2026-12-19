@@ -272,6 +272,10 @@ def tfplan1(mymess):
    com = "mv aws_*.tf imported"
    rout = rc(com)
 
+   # A resources.out left by an interrupted run would make -generate-config-out refuse to start
+   com = "rm -f " + rf
+   rout = rc(com)
+
    com = "terraform plan -generate-config-out=" + \
        rf + " -out tfplan -json > plan1.json"
    if not context.fast: log.info(com)
@@ -328,11 +332,16 @@ def tfplan1(mymess):
 
 
 def tfplan2():
-   if not os.path.isfile("resources.out"):
-         log.error("could not find expected resources.out file in tfplan2 - exiting")
-         return
+   # Resumable: after a crash while fixing (or --resume-from 4) resources.out is already
+   # split and the aws_*__*.out files are waiting here, so just fix them again.
+   if os.path.isfile("resources.out"):
+      splitf("resources.out")  # generated *.out files
+   elif glob.glob("aws_*__*.out"):
+      log.info("Resume: fixing %d previously generated resource files", len(glob.glob("aws_*__*.out")))
+   else:
+      log.error("could not find expected resources.out file in tfplan2 - exiting")
+      return
 
-   splitf("resources.out")  # generated *.out files
    # zap the badlist
    for i in context.badlist:
       log.error("ERROR: Removing "+i+" files - plan errors see plan1.json [p4]")
@@ -712,6 +721,10 @@ def tfplan3():
          log.info("PASSED: All resources already imported (0 changes in plan) — nothing to do")
          context.stage7_clean = True
          manifest.stage_complete(7, {"plan_summary": {"to_import": 0, "to_add": 0, "to_change": 0, "to_destroy": 0}, "note": "all_already_in_state"})
+      elif zeroa == 0 and zerod == 0 and zeroi + _state_resource_count() == awsf:
+         # --resume after an apply that stopped half way: the rest is already in state
+         log.info("PASSED: import count %s + already in state = file counts = %s", zeroi, awsf)
+         manifest.stage_complete(7, {"plan_summary": {"to_import": zeroi, "to_add": zeroa, "to_change": zeroc, "to_destroy": zerod}, "note": "partially_in_state"})
       else:
          log.info("INFO: import count "+str(zeroi) +" != file counts "+ str(awsf))
          if context.workaround=="":
@@ -757,6 +770,14 @@ def tfplan3():
       log.info("exit 031")
       stop_timer()
       sys.exit(1)
+
+
+def _state_resource_count():
+   """Number of aws_* resources already in the local state (0 if there is no state)."""
+   if not os.path.isfile("terraform.tfstate"):
+      return 0
+   rout = rc("terraform state list")
+   return sum(1 for line in rout.stdout.decode().splitlines() if line.startswith("aws_"))
 
 
 def wrapup():

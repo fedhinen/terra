@@ -13,6 +13,7 @@ from terra.cli import ui
 from terra.cli.checks import check_all
 from terra.cli.engine import load_catalog, run_engine
 from terra.cli.options import TOGGLES, VALUE_OPTIONS, build_args, format_command
+from terra.cli.resume import describe, pending_run, resume_args
 from terra.cli.services import group_catalog, resolve_tokens
 from terra.cli.session import (
     HINTS, credential_source, default_region, get_identity, list_enabled_regions, list_profiles, use_profile,
@@ -195,12 +196,36 @@ def workspace_path(account: str, region: str) -> Path:
     return Path("generated") / f"tf-{account}-{region}"
 
 
-def step_run(identity, regions, types, toggles, values) -> int:
+RESUME, RESTART, SKIP = "resume", "restart", "skip"
+
+
+def step_resume(identity, regions) -> dict[str, str]:
+    """For each region with an unfinished run, ask whether to resume, restart or skip it."""
+    decisions = {}
+    for region in regions:
+        data = pending_run(workspace_path(identity.account, region))
+        if not data:
+            continue
+        console.print(f"\n {label('pendiente')}  {region}: hay una ejecución sin terminar")
+        console.print(dim(f"     {describe(data)}"))
+        decisions[region] = _select("retomar", f"¿Qué hago con {region}?", [
+            Choice("Retomar donde se quedó", RESUME),
+            Choice("Empezar de nuevo (borra el workspace)", RESTART),
+            Choice("Omitir esta región", SKIP),
+        ], default=RESUME)
+    return decisions
+
+
+def step_run(identity, regions, types, toggles, values, decisions=None) -> int:
+    decisions = decisions or {}
     merge = "merge" in toggles
     plans = []
     for region in regions:
         workspace = workspace_path(identity.account, region)
-        plans.append((region, workspace, build_args(types, region, toggles, values), workspace.exists()))
+        if decisions.get(region) == RESUME:
+            plans.append((region, workspace, resume_args(region), False))
+        else:
+            plans.append((region, workspace, build_args(types, region, toggles, values), workspace.exists()))
 
     console.print(f"\n {label('resumen')}  Cuenta {identity.account}")
     for region, workspace, args, exists in plans:
@@ -232,6 +257,13 @@ def run_wizard() -> int:
     catalog = step_dependencies()
     identity = step_session()
     regions = step_regions()
-    types = step_services(catalog)
-    toggles, values = step_options(types)
-    return step_run(identity, regions, types, toggles, values)
+    decisions = step_resume(identity, regions)
+    regions = [r for r in regions if decisions.get(r) != SKIP]
+    if not regions:
+        console.print(f"\n {label('cancelado')}  No quedó ninguna región por ejecutar.\n")
+        return 0
+    types, toggles, values = [], [], {}
+    if any(decisions.get(r) != RESUME for r in regions):
+        types = step_services(catalog)
+        toggles, values = step_options(types)
+    return step_run(identity, regions, types, toggles, values, decisions)

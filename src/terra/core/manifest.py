@@ -60,7 +60,9 @@ def init(workspace_path, account, region, command_args):
                 "validate": getattr(command_args, 'validate', False),
                 "accept": getattr(command_args, 'accept', False),
                 "singlefile": getattr(command_args, 'singlefile', False),
-            }
+            },
+            # every argument, so --resume can rebuild the run without retyping it
+            "args": command_args_dict(command_args),
         },
         "current_stage": 1,
         "last_completed_stage": 0,
@@ -71,6 +73,19 @@ def init(workspace_path, account, region, command_args):
     }
     
     _write()
+
+
+# Arguments that describe how to resume, not what to import: never stored or restored.
+_RESUME_ARGS = ("resume", "resume_from", "list")
+
+
+def command_args_dict(command_args):
+    """The parsed arguments as a plain dict, without the resume-only ones."""
+    try:
+        items = vars(command_args).items()
+    except TypeError:
+        return {}
+    return {k: v for k, v in items if k not in _RESUME_ARGS}
 
 
 def load(workspace_path):
@@ -197,6 +212,35 @@ def complete(success=True):
     _manifest["status"] = "completed" if success else "failed"
     _manifest["completed_at"] = _now_iso()
     _write()
+
+
+def reopen(from_stage):
+    """Mark a loaded manifest as running again (a --resume) and record from where."""
+    if _manifest is None:
+        return
+    _manifest["status"] = "in_progress"
+    _manifest["completed_at"] = None
+    _manifest.setdefault("resumes", []).append({"at": _now_iso(), "from_stage": from_stage})
+    _write()
+
+
+def mark_interrupted():
+    """Record that the run stopped before finishing (called on any early exit)."""
+    if _manifest is None or _manifest.get("status") == "completed":
+        return
+    _manifest["status"] = "failed"
+    stage = _manifest.get("current_stage")
+    key = f"stage_{stage}"
+    info = _manifest.get("stages", {}).get(key)
+    if info and info.get("status") == "in_progress":
+        info["status"] = "interrupted"
+    _write()
+
+
+def get_status():
+    if _manifest is None:
+        return None
+    return _manifest.get("status")
 
 
 def get_last_completed_stage():

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import atexit
 import boto3
 import signal
 import argparse
@@ -101,12 +102,17 @@ from terra.core import common
 from terra.aws import resources
 from terra.core import context
 from terra.core import manifest
+from terra.core import checkpoint
 # Note: timed_interrupt imported later after validation to avoid orphaned threads
 
 from terra.aws import stacks
 from terra.core import missing_refs
 from terra.patches import aws_dict
 from terra.aws.build_lists import build_lists, build_secondary_lists
+
+# Stages --resume can start from. 8-10 always restart at 7: a failed apply leaves a stale tfplan.
+RESUME_FIRST = 2
+RESUME_LAST = 7
 
 
 
@@ -411,7 +417,9 @@ def parse_and_validate_arguments():
     argParser.add_argument("-tv", "--tv", help="Specify version of Terraform AWS provider default = "+context.tfver)
     argParser.add_argument("-d5", "--debug5", help="debug5 special debug flag", action='store_true')
     argParser.add_argument("-sn", "--skipname", help="skip any resource containing this string")
-    argParser.add_argument("--resume", help="resume from Stage 7 (validation/import) in existing workspace", action='store_true')
+    argParser.add_argument("--resume", help="resume an interrupted run from its last checkpoint (use -r to pick the region's workspace)", action='store_true')
+    argParser.add_argument("--resume-from", dest="resume_from", type=int, choices=range(RESUME_FIRST, RESUME_LAST + 1),
+                           metavar="N", help="resume forcing stage N (2-7); 4 re-applies the fixes to the stored terraform config")
 
     try:
         args = argParser.parse_args()
@@ -436,7 +444,10 @@ def parse_and_validate_arguments():
         log.error(f"ERROR: Invalid input - {e}")
         log.info("exit 001")
         exit(1)
-    
+
+    if args.resume_from is not None:
+        args.resume = True
+
     return args
 
 
@@ -790,6 +801,24 @@ def build_resource_lists_phase():
     log.debug("build lists took %s" % (now - st1))
 
 
+def _stage3_pending(types):
+    """The resource types Stage 3 has not fetched yet (all of them unless resuming)."""
+    done = set(checkpoint.get("stage3_done_types") or ())
+    if not done:
+        return list(types)
+    pending = [t for t in types if t not in done]
+    skipped = len(types) - len(pending)
+    if skipped:
+        log.info("Resume: skipping %d resource types already fetched, %d left", skipped, len(pending))
+    return pending
+
+
+def _stage3_done(rtype):
+    """Record that a resource type was fully fetched. Call from the main thread only."""
+    checkpoint.add_done("stage3_done_types", rtype)
+    checkpoint.save_state()
+
+
 def process_resource_types(type, id):
     """
     Process requested resource types.
@@ -837,12 +866,13 @@ def process_multiple_types(type, id, timed_interrupt):
         else:
             log.warning("Resource type %s not recognized", type1)
     
-    for type2 in all_types:
+    for type2 in _stage3_pending(all_types):
         if type2 in aws_dict.aws_resources:
             if type2 in context.all_extypes:
                 log.info("Excluding %s", type2)
                 continue
             common.call_resource(type2, id)
+            _stage3_done(type2)
         else:
             log.warning("Resource %s not found in aws_dict", type2)
 
@@ -900,8 +930,9 @@ def process_terraform_type(type, id):
     if type in aws_dict.aws_resources:
         if type in context.all_extypes:
             log.info("Excluding type %s", type)
-        else:
+        elif _stage3_pending([type]):
             common.call_resource(type, id)
+            _stage3_done(type)
     else:
         log.warning("Resource %s not found in aws_dict", type)
 
@@ -909,9 +940,16 @@ def process_terraform_type(type, id):
 def process_multiple_resource_types(all_types, id):
     """Process multiple resource types with progress tracking."""
     if "aws_iam" in str(all_types) and id is None:
-        log.debug("INFO: Building secondary lists %s", id)
-        build_secondary_lists(id)
-    
+        if checkpoint.get("stage3_secondary"):
+            log.debug("INFO: Secondary lists restored from checkpoint")
+        else:
+            log.debug("INFO: Building secondary lists %s", id)
+            build_secondary_lists(id)
+            checkpoint.mark("stage3_secondary", True)
+            checkpoint.save_lists()
+            checkpoint.save_state(force=True)
+
+    all_types = _stage3_pending(all_types)
     context.esttime = len(all_types)/4
     it = len(all_types)
     context.expected = True
@@ -922,16 +960,17 @@ def process_multiple_resource_types(all_types, id):
         log.info(f"Stage 3 of 10, Processing {it} resource types (multi-threaded)...")
         
         with ThreadPoolExecutor(max_workers=context.cores) as executor:
-            futures = [
-                executor.submit(common.call_resource, i, id)
+            futures = {
+                executor.submit(common.call_resource, i, id): i
                 for i in all_types
-            ]
+            }
             for future in tqdm(concurrent.futures.as_completed(futures),
                               total=len(futures),
                               desc="Processing resources",
                               unit="resource",
                               disable=context.debug,leave=False):
                 future.result()
+                _stage3_done(futures[future])  # main thread only: safe to checkpoint
     else:
         # Single-threaded processing
         log.info(f"Processing {it} resource types...")
@@ -952,14 +991,16 @@ def process_multiple_resource_types(all_types, id):
             context.tracking_message = "Stage 3 of 10, "+ str(ic)+" of "+str(it) +" resource types \t currently getting "+i
             
             common.call_resource(i, id)
+            _stage3_done(i)
 
 
 def process_single_resource_type(all_types, resource_type, id, timed_interrupt):
     """Process a single resource type."""
     if all_types is not None:
-        for res_type in all_types:
+        for res_type in _stage3_pending(all_types):
             if res_type in aws_dict.aws_resources:
                 common.call_resource(res_type, id)  # Pass id parameter
+                _stage3_done(res_type)
             else:
                 log.warning("Resource %s not found in aws_dict", res_type)
     else:
@@ -982,6 +1023,7 @@ def process_known_dependencies():
     
     passes = 0
     max_passes = 10  # Safety limit to prevent infinite loops
+    fetched = False  # dependencies fetched in this run (so a new plan is needed)
     
     while True:
         unprocessed = [ti for ti in list(context.rdep) if not context.rdep[ti]]
@@ -995,6 +1037,8 @@ def process_known_dependencies():
             break
         
         log.info("Stage 4 of 10, Known Dependancies pass %d (%d entries)", passes, len(unprocessed))
+        fetched = True
+        checkpoint.mark("stage4_plan_done", False)
         
         if context.fast:
             context.tracking_message = "Stage 4 of 10, Known Dependancies - Multi Threaded "+str(context.cores)+" pass "+str(passes)
@@ -1004,8 +1048,9 @@ def process_known_dependencies():
                     for ti in unprocessed
                 ]
                 # Wait for all futures to complete before checking for new entries
-                for f in futures2:
+                for f in concurrent.futures.as_completed(futures2):
                     f.result()
+                    checkpoint.save_state()
         else:
             for ti in unprocessed:
                 if not context.rdep[ti]:
@@ -1014,24 +1059,91 @@ def process_known_dependencies():
                     log.debug("type="+i+" id="+str(id))
                     common.call_resource(i, id)
                     context.rdep[ti] = True
+                    checkpoint.save_state()
     
-    context.tracking_message = "Stage 4 of 10, Known Dependancies: terraform plan"
-    common.tfplan1("Stage 4")
+    if checkpoint.get("stage4_plan_done") and not fetched:
+        # Resuming after the plan already ran (a crash while fixing files, or --resume-from 4):
+        # the generated config is on disk, only the fixes need to run again.
+        log.info("Resume: Stage 4 terraform plan already done, re-applying fixes only")
+    else:
+        checkpoint.save_state(force=True)
+        context.tracking_message = "Stage 4 of 10, Known Dependancies: terraform plan"
+        common.tfplan1("Stage 4")
+        checkpoint.mark("stage4_plan_done", True)
+        checkpoint.save_state(force=True)
     context.tracking_message = "Stage 4 of 10, Known Dependancies: fixing tf files"
     log.info("Stage 4 of 10, Known Dependancies: fixing tf files")
     common.tfplan2()
 
 
+def _move_configs_to_imported(lc):
+    """Park the aws_*.tf of every import__*.tf in imported/ before the next plan regenerates them."""
+    x = glob.glob("import__aws_*.tf")
+    context.esttime = len(x)/4
+    # Move files efficiently using shutil (10-50x faster than subprocess)
+    for fil in tqdm(x, desc=f"Moving files (loop {lc})", unit="file", leave=False):
+        tf = fil.split('__', 1)[1]
+        try:
+            shutil.move(tf, f"imported/{tf}")
+        except FileNotFoundError:
+            # Exact name didn't match — likely truncated differently.
+            # Use a prefix glob to find the actual config file.
+            prefix = tf[:200]
+            matches = glob.glob(f"{prefix}*")
+            matches = [m for m in matches if m.endswith('.tf')
+                       and not m.startswith('import__')
+                       and not m.startswith('data-')]
+            for m in matches:
+                try:
+                    shutil.move(m, f"imported/{m}")
+                except (FileNotFoundError, shutil.Error):
+                    pass
+        except shutil.Error:
+            pass  # File already moved
+
+
+def _process_detected_batch(unprocessed_deps, lc):
+    """Fetch one batch of detected dependencies, checkpointing as they finish."""
+    total_deps = len(unprocessed_deps)
+    if total_deps == 0:
+        return
+    if context.fast:
+        context.tracking_message = "Stage 5 of 10, Detected Dependancies: Multi Threaded "+str(context.cores)
+        log.info(f"Processing {total_deps} new detected dependencies...")
+        with ThreadPoolExecutor(max_workers=context.cores) as executor2:
+            futures = [
+                executor2.submit(dd_threaded, ti)
+                for ti in unprocessed_deps
+            ]
+            # Show progress as dependencies are processed
+            for future in tqdm(concurrent.futures.as_completed(futures),
+                              total=len(futures),
+                              desc="Processing detected dependencies (mt)",
+                              unit="resource",
+                              disable=context.debug):
+                future.result()
+                checkpoint.save_state()
+    else:
+        log.info(f"Processing {total_deps} new detected dependencies loop "+str(lc))
+        for ti in tqdm(unprocessed_deps,
+                      desc="Processing detected dependencies (st)",
+                      unit="resource",
+                      disable=context.debug,leave=False):
+            i = ti.split(".")[0]
+            id = ti.split(".", 1)[1]
+            log.debug("DD calling getresource with type="+i+" id="+str(id))
+            common.call_resource(i, id)
+            checkpoint.save_state()
+
+
 def process_detected_dependencies():
-    """Process detected dependencies with iterative loops (Stage 5-6)."""
+    """Process detected dependencies with iterative loops (Stage 5-6).
+
+    Each loop is: fetch the pending dependencies -> terraform plan -> fix the files.
+    The loop number and phase are checkpointed, so a resumed run finishes the loop it
+    was in (skipping the plan if it already ran) instead of starting over.
+    """
     from terra.core import timed_interrupt
-    
-    # Check for invalid keys
-    if ":" in context.rproc:
-        log.error(": in rproc exiting")
-        log.info("exit 010")
-        timed_interrupt.stop_timer()
-        exit()
     
     now = datetime.datetime.now()
     x = glob.glob("import__aws_*.tf")
@@ -1042,8 +1154,18 @@ def process_detected_dependencies():
     
     context.tracking_message = "Stage 5 of 10, Detected Dependancies: starting"
     log.info("Stage 5 of 10, Detected Dependancies: starting")
+
+    # A loop interrupted before its fixes ran must be finished even if nothing is pending.
+    lc = checkpoint.get("loop", 0)
+    resume_phase = checkpoint.get("loop_phase")
+    if resume_phase not in ("deps", "planned"):
+        resume_phase = None
+    elif lc:
+        log.info("Resume: continuing dependency loop %d (%s)", lc,
+                 "after its terraform plan" if resume_phase == "planned" else "before its terraform plan")
+
     # Check if there are detected dependencies
-    detdep = False
+    detdep = resume_phase is not None
     for ti in context.rproc.keys():
         if not context.rproc[ti]:
             log.debug(str(ti))
@@ -1051,86 +1173,45 @@ def process_detected_dependencies():
     
     if not detdep:
         log.info("No Detected Dependancies")
+    manifest.stage_complete(5)
+    manifest.stage_start(6, "Dependency detection loops")
     
     # Iterative dependency resolution
-    lc = 0
     olddetdepstr = ""
     detdepstr = ""
     
     while detdep:
-        # Count unprocessed dependencies for progress bar
-        unprocessed_deps = [ti for ti in list(context.rproc) if not context.rproc.get(ti, True)]
-        total_deps = len(unprocessed_deps)
+        if resume_phase != "planned":
+            if resume_phase is None:
+                lc = lc + 1
+            checkpoint.mark("loop", lc)
+            checkpoint.mark("loop_phase", "deps")
+            checkpoint.save_state(force=True)
+
+            unprocessed_deps = [ti for ti in list(context.rproc) if not context.rproc.get(ti, True)]
+            _process_detected_batch(unprocessed_deps, lc)
         
-        # Process dependencies with progress bar
-        if context.fast:
-            context.tracking_message = "Stage 5 of 10, Detected Dependancies: Multi Threaded "+str(context.cores)
-            
-            if total_deps > 0:
-                log.info(f"Processing {total_deps} new detected dependencies...")
-                with ThreadPoolExecutor(max_workers=context.cores) as executor2:
-                    futures = [
-                        executor2.submit(dd_threaded, ti)
-                        for ti in unprocessed_deps
-                    ]
-                    # Show progress as dependencies are processed
-                    for future in tqdm(concurrent.futures.as_completed(futures),
-                                      total=len(futures),
-                                      desc="Processing detected dependencies (mt)",
-                                      unit="resource",
-                                      disable=context.debug):
-                        future.result()
-        else:
-            if total_deps > 0:
-                log.info(f"Processing {total_deps} new detected dependencies loop "+str(lc+1))
-                for ti in tqdm(unprocessed_deps,
-                              desc="Processing detected dependencies (st)",
-                              unit="resource",
-                              disable=context.debug,leave=False):
-                    i = ti.split(".")[0]
-                    id = ti.split(".", 1)[1]
-                    log.debug("DD calling getresource with type="+i+" id="+str(id))
-                    common.call_resource(i, id)
+            # Dependencies that no longer exist in AWS: point their referrers at the literal id
+            # before the plan runs, otherwise the config references undeclared resources.
+            if context.missing_deps:
+                missing_refs.unlink_missing(context.missing_deps)
         
-        # Dependencies that no longer exist in AWS: point their referrers at the literal id
-        # before the plan runs, otherwise the config references undeclared resources.
-        if context.missing_deps:
-            missing_refs.unlink_missing(context.missing_deps)
+            context.tracking_message = "Stage 6 of 10, Dependancies Detection: Loop "+str(lc)
+            _move_configs_to_imported(lc)
+        
+            context.tracking_message = "Stage 6 of 10, Dependancies Detection: Loop "+str(lc)+" terraform plan"
+            checkpoint.save_state(force=True)
+            common.tfplan1("loop "+str(lc))
+            checkpoint.mark("loop_phase", "planned")
+            checkpoint.save_state(force=True)
+        resume_phase = None
         detdep = False
-        lc = lc + 1
-        
-        
-        context.tracking_message = "Stage 6 of 10, Dependancies Detection: Loop "+str(lc)
-        x = glob.glob("import__aws_*.tf")
-        context.esttime = len(x)/4
-        
-        # Move files efficiently using shutil (10-50x faster than subprocess)
-        if len(x) > 0:
-            for fil in tqdm(x, desc=f"Moving files (loop {lc})", unit="file", leave=False):
-                tf = fil.split('__', 1)[1]
-                try:
-                    shutil.move(tf, f"imported/{tf}")
-                except FileNotFoundError:
-                    # Exact name didn't match — likely truncated differently.
-                    # Use a prefix glob to find the actual config file.
-                    prefix = tf[:200]
-                    matches = glob.glob(f"{prefix}*")
-                    matches = [m for m in matches if m.endswith('.tf')
-                               and not m.startswith('import__')
-                               and not m.startswith('data-')]
-                    for m in matches:
-                        try:
-                            shutil.move(m, f"imported/{m}")
-                        except (FileNotFoundError, shutil.Error):
-                            pass
-                except shutil.Error:
-                    pass  # File already moved
-        
-        context.tracking_message = "Stage 6 of 10, Dependancies Detection: Loop "+str(lc)+" terraform plan"
-        common.tfplan1("loop "+str(lc))
+
         context.tracking_message = "Stage 6 of 10, Dependancies Detection: Loop "+str(lc)+" fixing tf files"
         log.info("Stage 6 of 10, Dependancies Detection: Loop "+str(lc)+" fixing tf files")
         common.tfplan2()
+        checkpoint.mark("loop_phase", "fixed")
+        checkpoint.save_state(force=True)
         
         # Check for remaining dependencies
         detdepstr = ""
@@ -1144,12 +1225,10 @@ def process_detected_dependencies():
         if context.debug and unprocessed:
             log.debug(f"Unprocessed dependencies: {len(unprocessed)}")
         
-        #if not context.fast:
-        #    log.info("----------- Completed "+str(lc)+" dependancy check loops --------------")
-        
         context.tracking_message = "Stage 6 of 10, Completed "+str(lc)+" dependancy check loops"
         
-        # Check for stuck dependencies
+        # Check for stuck dependencies (a resumed run starts with an empty history, so a
+        # fix made before resuming gets one more loop to take effect)
         if olddetdepstr == detdepstr and detdepstr != "":
             context.tracking_message = "No change/progress in dependancies exiting..."
             log.error("\nERROR: No change/progress in dependancies exiting... \n")
@@ -1274,9 +1353,9 @@ def main_new():
     # Phase 1: Parse and validate arguments
     args = parse_and_validate_arguments()
     
-    # --resume: skip straight to Stage 7 (validate/import) in existing workspace
+    # --resume / --resume-from: continue an interrupted run in its workspace
     if args.resume:
-        _resume_from_stage7(args, starttime)
+        _resume(args, starttime)
         return
     
     # Phase 2: Setup environment and context
@@ -1287,59 +1366,75 @@ def main_new():
     
     # Initialize manifest after workspace is ready
     manifest.init(context.path1, context.acc, region, args)
+    checkpoint.enable()
+    _install_exit_hook()
     manifest.stage_start(1, "Terraform Initialise")
     manifest.stage_complete(1)
     
     # Phase 4: Handle merge mode if enabled
     handle_merge_mode(args)
-    
+
+    run_stages(2, args, type, id, starttime)
+
+
+def run_stages(start, args, type, id, starttime):
+    """Run stages `start`..10. Every stage checkpoints, so a later --resume can pick up."""
     # Phase 5: Build core resource lists
-    manifest.stage_start(2, "Building core resource lists")
-    build_resource_lists_phase()
-    manifest.stage_complete(2, {
-        "vpcs": len(context.vpclist),
-        "subnets": len(context.subnetlist),
-        "security_groups": len(context.sglist),
-        "s3_buckets": len(context.s3list),
-        "lambda_functions": len(context.lambdalist),
-        "iam_roles": len(context.rolelist),
-    })
+    if start <= 2:
+        manifest.stage_start(2, "Building core resource lists")
+        build_resource_lists_phase()
+        checkpoint.save_lists()
+        checkpoint.save_state(force=True)
+        manifest.stage_complete(2, {
+            "vpcs": len(context.vpclist),
+            "subnets": len(context.subnetlist),
+            "security_groups": len(context.sglist),
+            "s3_buckets": len(context.s3list),
+            "lambda_functions": len(context.lambdalist),
+            "iam_roles": len(context.rolelist),
+        })
     
     # Phase 6: Process requested resource types
-    manifest.stage_start(3, "Getting resources")
-    process_resource_types(type, id)
-    import_files = glob.glob("import__*.tf")
-    aws_files = glob.glob("aws_*__*.tf")
-    manifest.stage_complete(3, {
-        "resource_type": type,
-        "resource_id": id,
-        "import_files": len(import_files),
-        "aws_files": len(aws_files),
-    })
-    manifest.update_resource_counts(
-        import_files=len(import_files),
-        aws_files=len(aws_files),
-    )
+    if start <= 3:
+        manifest.stage_start(3, "Getting resources")
+        process_resource_types(type, id)
+        checkpoint.save_state(force=True)
+        import_files = glob.glob("import__*.tf")
+        aws_files = glob.glob("aws_*__*.tf")
+        manifest.stage_complete(3, {
+            "resource_type": type,
+            "resource_id": id,
+            "import_files": len(import_files),
+            "aws_files": len(aws_files),
+        })
+        manifest.update_resource_counts(
+            import_files=len(import_files),
+            aws_files=len(aws_files),
+        )
     
     # Phase 7: Process known dependencies
-    manifest.stage_start(4, "Known dependencies")
-    process_known_dependencies()
-    manifest.stage_complete(4)
+    if start <= 4:
+        manifest.stage_start(4, "Known dependencies")
+        process_known_dependencies()
+        checkpoint.save_state(force=True)
+        manifest.stage_complete(4)
     
     # Phase 8: Process detected dependencies (iterative)
-    manifest.stage_start(5, "Detected dependencies")
-    process_detected_dependencies()
-    # Count files after dependency resolution
-    import_files = glob.glob("import__*.tf") + glob.glob("imported/import__*.tf")
-    aws_files = glob.glob("aws_*__*.tf") + glob.glob("imported/aws_*__*.tf")
-    manifest.stage_complete(5, {
-        "total_import_files": len(import_files),
-        "total_aws_files": len(aws_files),
-    })
-    manifest.update_resource_counts(
-        import_files_after_deps=len(import_files),
-        aws_files_after_deps=len(aws_files),
-    )
+    if start <= 6:
+        manifest.stage_start(5, "Detected dependencies")
+        process_detected_dependencies()
+        checkpoint.save_state(force=True)
+        # Count files after dependency resolution
+        import_files = glob.glob("import__*.tf") + glob.glob("imported/import__*.tf")
+        aws_files = glob.glob("aws_*__*.tf") + glob.glob("imported/aws_*__*.tf")
+        manifest.stage_complete(6, {
+            "total_import_files": len(import_files),
+            "total_aws_files": len(aws_files),
+        })
+        manifest.update_resource_counts(
+            import_files_after_deps=len(import_files),
+            aws_files_after_deps=len(aws_files),
+        )
     
     # Phase 9: Validate and import
     manifest.stage_start(7, "Penultimate Terraform Plan")
@@ -1351,80 +1446,186 @@ def main_new():
     exit(0)
 
 
-def _resume_from_stage7(args, starttime):
+def _install_exit_hook():
+    """On any early exit (exit NNN, Ctrl-C, crash) save a final checkpoint and mark the run unfinished."""
+    def _on_exit():
+        if manifest.get_status() == "completed":
+            return
+        checkpoint.save_state(force=True)
+        manifest.mark_interrupted()
+        if manifest.get_manifest() is not None:
+            log.info("To continue from here: terra --resume -r %s", context.region)
+    atexit.register(_on_exit)
+
+
+def resume_start(last_completed, resume_from=None):
+    """The stage a resumed run starts at.
+
+    --resume-from N wins. Otherwise the stage after the last completed one, never
+    before 2 (stage 1 only creates the workspace) and never after 7 (8-10 depend on
+    the tfplan written by 7, which a failed apply leaves stale).
     """
-    Resume from Stage 7 (terraform validation and import) in an existing workspace.
-    
-    Finds the most recent generated/tf-* directory and runs tfplan3() + wrapup().
-    Useful after transient failures (network errors, DNS timeouts) in Stage 7+.
+    if resume_from is not None:
+        return resume_from
+    return min(max(int(last_completed or 0) + 1, RESUME_FIRST), RESUME_LAST)
+
+
+def forget_progress_from(stage):
+    """Drop the in-stage progress of `stage` and later ones, for --resume-from."""
+    if stage <= 3:
+        checkpoint.clear("stage3_done_types", "stage3_secondary", "stage4_plan_done")
+    if stage <= 6:
+        # stage4_plan_done survives a --resume-from 4: that is what makes it re-fix
+        # the stored config without a new terraform plan.
+        checkpoint.clear("loop", "loop_phase")
+
+
+def _parse_workspace_name(path):
+    """generated/tf-<account>-<region> -> (account, region). The account has no "-"."""
+    parts = os.path.basename(path).replace("tf-", "", 1).split("-", 1)
+    return (parts[0], parts[1]) if len(parts) == 2 else (None, None)
+
+
+def find_resume_workspace(region=None, account=None):
+    """The workspace to resume: the region's (and account's, if known) or else the newest."""
+    tf_dirs = sorted(glob.glob("generated/tf-*"), key=os.path.getmtime, reverse=True)
+    tf_dirs = [d for d in tf_dirs if os.path.isdir(d)]
+    if region:
+        tf_dirs = [d for d in tf_dirs if _parse_workspace_name(d)[1] == region]
+    if account:
+        exact = [d for d in tf_dirs if _parse_workspace_name(d)[0] == account]
+        tf_dirs = exact or tf_dirs
+    return tf_dirs[0] if tf_dirs else None
+
+
+def _caller_account(args):
+    """Current AWS account, or None if it cannot be determined (no network, no creds...)."""
+    try:
+        profile = args.profile or os.environ.get("AWS_PROFILE")
+        session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+        return session.client("sts").get_caller_identity().get("Account")
+    except Exception:
+        return None
+
+
+def restore_args(args, saved):
+    """Fill args from the manifest's saved arguments; flags given now on the command line win."""
+    if not saved:
+        return args
+    for key, value in saved.items():
+        current = getattr(args, key, None)
+        if current in (None, False, ""):
+            setattr(args, key, value)
+    return args
+
+
+def _resume_fail(message):
+    from terra.core import timed_interrupt
+    log.error(message)
+    timed_interrupt.stop_timer()
+    exit(1)
+
+
+def _resume(args, starttime):
+    """
+    Continue an interrupted run in its existing workspace from the last checkpoint.
+
+    The workspace is the one for -r <region> (and the current account) or the newest
+    generated/tf-*. Arguments come from terra.json; engine state (lookup lists,
+    dependency queues, in-stage progress) from the checkpoint files.
     """
     from terra.core import timed_interrupt
-    
-    # Setup minimal context from args
-    if args.debug:
-        context.debug = True
-    if args.fast:
-        context.fast = True
-    if args.accept:
-        context.expected = True
-    if args.warn:
-        context.warnings = True
-    
-    # Find the workspace directory
-    tf_dirs = sorted(glob.glob("generated/tf-*"), key=os.path.getmtime, reverse=True)
-    if not tf_dirs:
-        log.error("No generated/tf-* workspace found. Nothing to resume.")
-        exit(1)
-    
-    workspace = tf_dirs[0]
+
+    account = _caller_account(args) if args.region else None
+    workspace = find_resume_workspace(args.region, account)
+    if not workspace:
+        where = f" for region {args.region}" if args.region else ""
+        _resume_fail(f"No generated/tf-* workspace found{where}. Nothing to resume.")
     log.info("Resuming in workspace: %s", workspace)
-    
-    # Extract account and region from directory name (format: tf-<account>-<region>)
-    # The account id has no "-" but the region does (us-east-1), so split on the first one only.
-    parts = os.path.basename(workspace).replace("tf-", "", 1).split("-", 1)
-    if len(parts) == 2:
-        context.acc = parts[0]
-        context.region = parts[1]
-    
-    context.path1 = workspace
+
+    acc, region = _parse_workspace_name(workspace)
     context.cwd = os.getcwd()
     os.chdir(workspace)
-    
+
     # Load existing manifest — required for resume
     existing_manifest = manifest.load(workspace)
     if not existing_manifest:
-        log.error("No terra.json manifest found in %s — cannot resume.", workspace)
-        log.error("The manifest is created during a normal terra run. Re-run without --resume.")
-        timed_interrupt.stop_timer()
-        exit(1)
-    
-    last_stage = manifest.get_last_completed_stage()
-    log.info("Manifest found: last completed stage %d", last_stage)
-    
-    # Verify terraform is initialized
+        os.chdir(context.cwd)
+        _resume_fail(f"No terra.json manifest found in {workspace} — cannot resume. "
+                     "The manifest is created during a normal terra run. Re-run without --resume.")
     if not os.path.isdir(".terraform"):
-        log.error("No .terraform directory found in %s — workspace not initialized", workspace)
-        timed_interrupt.stop_timer()
-        exit(1)
-    
-    # Verify we have import files to work with
-    import_files = glob.glob("import__*.tf")
-    aws_files = glob.glob("aws_*__*.tf")
-    if not import_files and not aws_files:
-        log.error("No import__*.tf or aws_*.tf files found — nothing to resume")
-        timed_interrupt.stop_timer()
-        exit(1)
-    
-    log.info("Found %d import files, %d aws files — resuming Stage 7", len(import_files), len(aws_files))
-    
-    # Run Stage 7+ (validate, plan, apply)
-    manifest.stage_start(7, "Penultimate Terraform Plan (resume)")
-    validate_and_import()
-    
-    # Finalize
-    finalize_and_cleanup(args, starttime)
-    
-    exit(0)
+        _resume_fail(f"No .terraform directory found in {workspace} — workspace not initialized")
+
+    last_stage = manifest.get_last_completed_stage()
+    start = resume_start(last_stage, args.resume_from)
+    finished = manifest.get_status() == "completed" or last_stage >= 9
+    log.info("Manifest found: last completed stage %d, resuming at stage %d", last_stage, start)
+
+    saved_args = (existing_manifest.get("command") or {}).get("args")
+    if not saved_args:
+        # manifests written before every argument was stored
+        command = existing_manifest.get("command") or {}
+        saved_args = dict(command.get("flags") or {}, type=command.get("type"), id=command.get("id"))
+    args = restore_args(args, saved_args)
+    args.region = args.region or region
+    args.merge = False  # merge's pre-processing already happened; its state is in the checkpoint
+    merged = bool(saved_args.get("merge"))
+
+    # Only the workspace's own location is changed back for setup: the run continues in it.
+    os.chdir(context.cwd)
+    region, type, id = setup_environment_and_context(args)
+    if acc and context.acc != acc:
+        _resume_fail(f"The current AWS account {context.acc} is not the workspace's account {acc}. "
+                     "Switch credentials (-p or AWS_PROFILE) and retry.")
+    context.merge = merged
+    context.path1 = workspace
+    context.path2 = workspace + "/imported"
+    context.path3 = workspace + "/notimported"
+    os.chdir(workspace)
+    manifest.load(workspace)
+
+    lists_loaded, state_loaded = checkpoint.load()
+    if start < RESUME_LAST and not state_loaded:
+        _resume_fail("No checkpoint (terra-state.pkl) in this workspace: it was created by an older terra. "
+                     "Use --resume-from 7 to retry the import, or re-run without --resume.")
+    if args.accept:
+        context.expected = True
+    if args.resume_from is not None:
+        forget_progress_from(start)
+
+    checkpoint.enable()
+    _install_exit_hook()
+    manifest.reopen(start)
+
+    if 2 < start < RESUME_LAST and not lists_loaded:
+        log.info("Resume: core resource lists not in the checkpoint, rebuilding them")
+        build_resource_lists_phase()
+        checkpoint.save_lists()
+
+    if args.resume_from == 4:
+        # Re-fix: put the terraform-generated config back so Stage 4 runs the fixes over it.
+        outs = glob.glob("imported/aws_*__*.out")
+        for path in outs:
+            try:
+                shutil.move(path, os.path.basename(path))
+            except (OSError, shutil.Error):
+                pass
+        log.info("Resume: re-applying fixes to %d generated resource files", len(outs))
+        if not checkpoint.get("stage4_plan_done"):
+            checkpoint.mark("stage4_plan_done", bool(outs))
+
+    if finished and not glob.glob("import__*.tf"):
+        # A finished run parked its import blocks in imported/; bring them back so the
+        # file counts match. Resources already in state make them no-ops in the plan.
+        for path in glob.glob("imported/import__*.tf"):
+            shutil.copy(path, os.path.basename(path))
+
+    if start >= RESUME_LAST:
+        # Verify we have files to work with
+        if not glob.glob("import__*.tf") and not glob.glob("aws_*__*.tf"):
+            _resume_fail("No import__*.tf or aws_*.tf files found — nothing to resume")
+
+    run_stages(start, args, type, id, starttime)
 
 
 def main():

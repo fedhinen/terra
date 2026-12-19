@@ -99,7 +99,9 @@ Running `terra` with no arguments in a terminal opens a guided flow (built with 
 4. Asks for services (`vpc`, `ec2`, `s3`...) by category, by typing the codes, or everything.
 5. Optionally sets the advanced flags (`-m`, `-s`, `-f`, `-e`, `-dnet`...), shows the equivalent commands and runs them.
 
-Any invocation with arguments (`terra -t vpc -r eu-west-1`, `terra -h`...) or from a non-interactive shell goes straight to the importer, unchanged. Stack imports (`-t stack -i`), single resources (`-i`) and `--resume` are only available that way.
+If a chosen region has an unfinished run (`terra.json` not `completed`), the wizard shows the stage it reached and asks whether to resume it, start over or skip the region. When every region is resumed it does not ask for services or options: they come from the interrupted run.
+
+Any invocation with arguments (`terra -t vpc -r eu-west-1`, `terra -h`...) or from a non-interactive shell goes straight to the importer, unchanged. Stack imports (`-t stack -i`), single resources (`-i`) and `--resume-from` are only available that way.
 
 ### Log output
 Console output and `terra.log` use one format (`src/terra/core/logfmt.py`): stages as `▶ [n/10]` headers, ✔ / ▲ / ✖ icons by level, and every `exit NNN` marker explained in a sentence (what happened and what to do). Known messages are rewritten in Spanish through the `RULES` and `EXIT_CODES` tables in that file; a message not listed there is shown unchanged, so supporting a new one is one line in `RULES`. `terra.log` adds a timestamp and level per line and never contains colour codes.
@@ -269,7 +271,28 @@ terra -t vpc -sn test
 * --status:         show STATUS messages every 20 seconds
 * -v / --validate:  validate and exit
 * -a / --accept:    accept expected plan changes
-* --resume:         resume from Stage 7 (validation/import) in an existing workspace
+* --resume:         continue an interrupted run from its last checkpoint
+* --resume-from N:  continue forcing stage N (2-7)
+
+### Resuming an interrupted run
+
+On large accounts a run can take hours. If it stops (network, expired credentials, Ctrl-C, a bug, any `exit NNN`), fix the cause and run:
+
+```bash
+terra --resume -r eu-west-1
+```
+
+It reuses the region's workspace (`generated/tf-<account>-<region>/`), the original arguments (saved in `terra.json`; flags given now win) and the engine state saved in `terra-lists.pkl` / `terra-state.pkl`, and continues where it stopped:
+
+| Stopped in | Resumes |
+|---|---|
+| Stage 2 | Stage 2 again |
+| Stage 3 | only the resource types not fetched yet |
+| Stage 4 | pending known dependencies; skips `terraform plan` if it already ran |
+| Stages 5-6 | the dependency loop it was in, after its plan if that already ran |
+| Stages 7-10 | Stage 7 (the plan of a failed apply is stale); resources already in state count as imported |
+
+After fixing a bug in a `fixtf_*.py` handler, `terra --resume-from 4 -r <region>` re-applies the fixes to the terraform-generated config saved in `imported/*.out`, without querying AWS or planning again. `--resume-from 3` fetches every type again (existing `import__*.tf` files are kept), `--resume-from 7` only retries the plan and import. Without `-r` the newest `generated/tf-*` is resumed. The AWS account must be the workspace's.
 
 ----------
 
