@@ -61,3 +61,4 @@ dist/
 # tests live in tests/ (the test* rule above would hide them)
 !tests/
 !tests/test_*.py
+.claude/
