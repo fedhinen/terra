@@ -80,7 +80,11 @@ def aws_rds_cluster(t1,tt1,tt2,flag1,flag2):
 			if tt2 != "default":
 				t1=tt1 + " = aws_db_subnet_group." + tt2 + ".id\n"
 				common.add_dependancy("aws_db_subnet_group",tt2)
-		elif tt1 == "cluster_members": 
+		elif tt1 == "seconds_until_auto_pause" and tt2 == "0":
+			# AWS reports 0 when auto-pause is off (min_capacity > 0); the provider only
+			# accepts 300-86400. Optional+computed, so leaving it out gives no diff.
+			skip=1
+		elif tt1 == "cluster_members":
 			#t1,skip=fixtf.deref_array(t1,tt1,tt2,"aws_rds_cluster_instance","",skip)
 			cc=tt2.count(',')
 			if cc == 0:

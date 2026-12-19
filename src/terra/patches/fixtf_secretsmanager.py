@@ -23,12 +23,30 @@ log = logging.getLogger('terra')
 # SECRETSMANAGER Resources with Custom Logic (3 functions)
 # ============================================================================
 
-def aws_secretsmanager_secret_rotation(t1,tt1,tt2,flag1,flag2):
+# automatically_after_days of the rotation being written (it comes before schedule_expression)
+_rotation_days = None
 
+
+def aws_secretsmanager_secret_rotation(t1,tt1,tt2,flag1,flag2):
+    global _rotation_days
 
     skip=0
+    if t1.startswith("resource"):
+        _rotation_days = None
     if tt1=="rotate_immediately" and tt2=="null":
         t1=tt1+" = true\n" + " lifecycle {\n   ignore_changes = [rotate_immediately]\n}\n"
+    elif tt1 == "automatically_after_days":
+        # automatically_after_days and schedule_expression are mutually exclusive.
+        # AWS reports 0 (invalid, range 1-1000) when the rotation uses a schedule.
+        if tt2 in ("0", "null"):
+            skip=1
+        else:
+            _rotation_days = tt2
+    elif tt1 == "schedule_expression" and _rotation_days is not None:
+        # A rotation set by days is also reported as its rate() schedule: keep the days.
+        n = _rotation_days
+        if tt2 in ("rate(%s days)" % n, "rate(%s day)" % n):
+            skip=1
     return skip,t1,flag1,flag2
 
 
